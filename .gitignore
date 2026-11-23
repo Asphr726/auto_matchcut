@@ -1,0 +1,10 @@
+.venv/
+outputs/
+cache/
+docs/
+weights/
+__pycache__/
+*.pyc
+.pytest_cache/
+examples/
+.DS_Store
