@@ -18,7 +18,7 @@ import numpy as np
 from .. import framing, media
 from . import anchor as anc
 from . import color, motion, screen
-from .camera import layer_transforms, letterbox_F
+from .camera import layer_transforms, letterbox_F, screen_push_transforms
 from .config import PortalConfig
 from .portal_mask import fields, noise_field, portal_alpha
 from .timeline import Frame, build_timeline, dedup_frames
@@ -102,14 +102,29 @@ def analyze(cfg: PortalConfig, log=print) -> Analysis:
     return an
 
 
+def b_center(an: Analysis) -> tuple:
+    x0, y0, x1, y1 = an.b_active
+    return ((x0 + x1 - 1) / 2.0, (y0 + y1 - 1) / 2.0)
+
+
 def frame_params(an: Analysis, fr: Frame) -> dict:
     c = an.cfg
     z = c.zoom_curve(fr.u)
     w = 1.0 - c.stab_release_curve(fr.u)
+    col = c.color_strength * (1 - c.color_curve(fr.u))
+    if c.transition == "screen_push":
+        f = (c.fit_curve or c.zoom_curve)(fr.u)
+        A_, M, Za = screen_push_transforms(an.S[fr.tau], an.H0, an.G[fr.j], w, an.F, z, f, an.quads[fr.tau],
+                                           tuple(c.size), b_center(an), c.screen_fill_margin)
+        return {"z": z, "f": f, "w": w, "p": 0.0, "col": col, "bars": 0.0, "A": A_, "M": M, "Za": Za}
     A_, M, Za = layer_transforms(an.S[fr.tau], an.H0, an.G[fr.j], w, an.F, z, an.pivot_a, c.anchor.b_pt,
                                  c.r1_overzoom)
-    return {"z": z, "w": w, "p": c.portal_curve(fr.u), "col": c.color_strength * (1 - c.color_curve(fr.u)),
+    return {"z": z, "f": z, "w": w, "p": c.portal_curve(fr.u), "col": col,
             "bars": c.bars_curve(fr.u), "A": A_, "M": M, "Za": Za}
+
+
+def _zoom_of(M) -> float:
+    return float(np.sqrt(abs(np.linalg.det(M[:2, :2]))))
 
 
 def _warp(img, M, size, border=cv2.BORDER_CONSTANT, interp=cv2.INTER_LINEAR):
@@ -132,8 +147,10 @@ def compose_frame(an: Analysis, fr: Frame, debug: bool = False):
     sd = screen.polygon_sdf(q, xs[max(x0, 0):x1], ys[max(y0, 0):y1])
     ring[max(y0, 0):y1, max(x0, 0):x1] = np.clip(1 - sd / c.despill_ring_px, 0, 1)
     a = screen.despill(a, ring)
-    matte = screen.quad_matte(q, (H, W), c.corner_radius_px, c.inset_px, c.matte_feather_px)
     occ = screen.occluder_alpha(an.A[fr.tau], q, c.occluder_band_px)
+    if c.transition == "screen_push":
+        return _compose_screen_push(an, fr, P, a, q, occ, debug)
+    matte = screen.quad_matte(q, (H, W), c.corner_radius_px, c.inset_px, c.matte_feather_px)
     scr = matte * (1 - occ)
     a_out = _warp(a, P["Za"], (W, H), border=cv2.BORDER_REPLICATE)
     scr_out = _warp(scr, P["Za"], (W, H))
@@ -167,6 +184,52 @@ def compose_frame(an: Analysis, fr: Frame, debug: bool = False):
     return rgb
 
 
+def b_rect(an: Analysis) -> np.ndarray:
+    bx0, by0, bx1, by1 = an.b_active
+    return np.array([[bx0 - 0.5, by0 - 0.5], [bx1 - 0.5, by0 - 0.5], [bx1 - 0.5, by1 - 0.5], [bx0 - 0.5, by1 - 0.5]])
+
+
+def _apply(M, pts):
+    return (M[:2, :2] @ np.asarray(pts, np.float64).T).T + M[:2, 2]
+
+
+def _compose_screen_push(an: Analysis, fr: Frame, P: dict, a: np.ndarray, q: np.ndarray, occ: np.ndarray,
+                         debug: bool):
+    """B lives only inside the phone screen (never spills past the bezel); the camera
+    pushes in until the screen fills the frame. Screen area not covered by B's picture
+    is black -- the phone's own letterbox, which becomes the final 72 px bars."""
+    c = an.cfg
+    W, H = c.size
+    Z = P["Za"]
+    k = _zoom_of(Z)
+    interp = cv2.INTER_CUBIC if k > 1.05 else cv2.INTER_LINEAR
+    a_out = _warp(a, Z, (W, H), border=cv2.BORDER_REPLICATE, interp=interp)
+    # screen matte rasterised directly in output space (crisp at any zoom)
+    q_out = _apply(Z, q)
+    matte = screen.quad_matte(q_out, (H, W), c.corner_radius_px * k, np.asarray(c.inset_px, np.float64) * k,
+                              c.matte_feather_px)
+    occ_out = np.clip(_warp(occ, Z, (W, H), interp=cv2.INTER_LINEAR), 0, 1)
+    scr = matte * (1 - occ_out)
+    b = an.B[fr.j]
+    if P["col"] > 1e-4:
+        b = color.reinhard(b, an.col_src, an.col_dst, P["col"], tuple(c.std_ratio_clamp))
+    b_out = _warp(b, P["M"], (W, H))
+    rect_out = _apply(P["M"], b_rect(an))
+    inside = np.clip(0.5 - screen.polygon_sdf(rect_out, np.arange(W), np.arange(H)), 0, 1).astype(np.float32)
+    a_w = 1 - scr
+    cov = _warp(np.ones((H, W), np.float32), Z, (W, H))
+    uncovered = int(((1 - cov) * a_w > 0.02).sum())
+    if uncovered:
+        cov = cv2.GaussianBlur(cv2.erode(cov, np.ones((3, 3), np.uint8)), (0, 0), 1.5)
+        a_w = a_w * cov
+    out = to_lin(b_out) * (scr * inside)[..., None] + to_lin(a_out) * a_w[..., None]
+    rgb = to_srgb(out)
+    if debug:
+        return rgb, {"alpha": scr * inside, "inside": inside, "portal": np.zeros_like(scr), "screen": scr,
+                     "a_uncovered_px": uncovered, **P}
+    return rgb
+
+
 def render_portal(cfg: PortalConfig, out_dir: str | Path, log=print, debug: bool = True) -> dict:
     from . import audio, diagnostics
 
@@ -188,7 +251,7 @@ def render_portal(cfg: PortalConfig, out_dir: str | Path, log=print, debug: bool
                 diffs.append(float(np.abs(rgb.astype(np.int16) - prev.astype(np.int16)).mean()))
             prev = rgb
             params.append({"t": fr.t, "tau": fr.tau, "j": fr.j, "phase": fr.phase, "u": fr.u,
-                           **{k: float(dbg[k]) for k in ("z", "w", "p", "col", "bars")},
+                           **{k: float(dbg[k]) for k in ("z", "f", "w", "p", "col", "bars")},
                            "a_uncovered_px": dbg["a_uncovered_px"]})
             if fr.t % 20 == 0:
                 log(f"  frame {fr.t}/{len(an.timeline)} ({fr.phase})")

@@ -166,6 +166,27 @@ def test_layer_transforms_end_exact():
     assert np.allclose(Z @ A_, M)
 
 
+def test_screen_lock_and_push_end_exact():
+    quad = np.array([[537.0, 198.0], [843.0, 205.0], [841.0, 395.0], [535.0, 388.0]])
+    Z = camera.screen_lock(quad, (1280, 720), 0.04)
+    q = (Z[:2, :2] @ quad.T).T + Z[:2, 2]
+    # levelled, centred, and larger than the frame on every side
+    assert abs((q[1, 1] - q[0, 1]) + (q[2, 1] - q[3, 1])) < 1e-6
+    assert np.allclose(q.mean(0), [639.5, 359.5])
+    assert q[:, 0].min() < -20 and q[:, 0].max() > 1300 and q[:, 1].min() < 0 and q[:, 1].max() > 720
+    F = camera.letterbox_F((0, 125, 1040, 593), (1280, 720))
+    H0 = anchor.similarity_from_anchor(0.875, 0, (266.5, 175), (578.5, 159.2))
+    bc = (519.5, 358.5)
+    A_, M, Zt = camera.screen_push_transforms(np.eye(3), H0, np.eye(3), 1.0, F, 0.0, 0.0, quad, (1280, 720), bc)
+    assert np.allclose(M, A_) and np.allclose(Zt, np.eye(3))  # phone stage: pure window alignment
+    A_, M, Zt = camera.screen_push_transforms(np.eye(3), H0, np.eye(3), 0.0, F, 1.0, 1.0, quad, (1280, 720), bc)
+    assert np.abs(M - F).max() < 1e-9
+    # at the end B's whole picture lies inside the screen (it never spills past the bezel)
+    rect = np.array([[-0.5, 124.5], [1039.5, 124.5], [1039.5, 592.5], [-0.5, 592.5]])
+    r_out = (M[:2, :2] @ rect.T).T + M[:2, 2]
+    assert all(screen.polygon_sdf(q, np.array([x]), np.array([y]))[0, 0] < 0 for x, y in r_out)
+
+
 def test_portal_alpha_endpoints():
     hw = (90, 160)
     quad = np.array([[60.0, 30.0], [100.0, 30.0], [100.0, 60.0], [60.0, 60.0]])
@@ -179,9 +200,10 @@ def test_portal_alpha_endpoints():
     assert ah[45, 80] == pytest.approx(1.0) and ah[45, 2] < 0.05  # open near the screen, closed at the far edge
 
 
-def test_render_end_to_end(synth_portal, tmp_path):
+@pytest.mark.parametrize("transition", ["screen_push", "portal"])
+def test_render_end_to_end(synth_portal, tmp_path, transition):
     cfg = {
-        "a": synth_portal["a"], "b": synth_portal["b"], "size": [W, H], "phone_s": 0.4, "push_s": 0.6,
+        "transition": transition, "a": synth_portal["a"], "b": synth_portal["b"], "size": [W, H], "phone_s": 0.4, "push_s": 0.6,
         "a_arm_poly": [[0, 170], [5, 170], [5, 179], [0, 179]], "a_spire_roi": [150, 6, 171, 60],
         "b_tower_roi": [88, 26, 113, 80], "b_smooth_sigma": 1.0,
         "anchor": {"scale": 1.0, "rot_deg": 0.0, "b_pt": [100, 50], "a_pt": [160, 30], "b_ref_frame": 0},
@@ -196,12 +218,14 @@ def test_render_end_to_end(synth_portal, tmp_path):
     assert rep["a_dropped_duplicates"] == [6]
     assert rep["n_out"] == 48 and rep["output"]["n_frames"] == 48
     assert rep["end_M_minus_F_max"] < 1e-9
+    assert rep["end_frame_vs_fullframe"]["max_abs"] <= 2
     assert isinstance(rep["a_uncovered_px_max"], int)  # uncovered A is faded to black, never smeared
     v = media.read_frames(str(tmp_path / "out" / "portal.mp4"), 30)
     # tail: letterbox bars are black, picture equals B placed by F
     F = np.array(rep["F"])
     bars = int(round(F[1, 2] + 0.5 - F[1, 1] * 0.5 + F[1, 1] * 20))  # first picture row in output
-    assert v[-1][: bars - 1].max() <= 3 and v[-1][-(bars - 1):].max() <= 3
+    # (2 rows of margin: yuv420 chroma bleeds across the picture/bar boundary in the encode)
+    assert v[-1][: bars - 3].max() <= 6 and v[-1][-(bars - 3):].max() <= 6
     # frame 0: outside the screen it is A (up to codec noise)
     A0 = synth_portal["A"][0].astype(np.uint8)
     q0 = QUAD0

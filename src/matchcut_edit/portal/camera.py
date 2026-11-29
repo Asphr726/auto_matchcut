@@ -35,6 +35,47 @@ def power_similarity(G: np.ndarray, w: float, pivot) -> np.ndarray:
     return to3(interpolate_about(np.eye(3)[:2], G[:2], w, pivot))
 
 
+def screen_lock(quad: np.ndarray, out_wh, margin: float = 0.04) -> np.ndarray:
+    """Similarity A -> output that levels the phone and makes its screen fill the
+    frame: screen centre -> output centre, screen width (and height) >= (1+margin) x
+    the frame, so the bezel and rounded corners sit just outside the picture."""
+    W, H = out_wh
+    q = np.asarray(quad, np.float64)
+    top, bot = q[1] - q[0], q[2] - q[3]
+    left, right = q[3] - q[0], q[2] - q[1]
+    d = top / np.linalg.norm(top) + bot / np.linalg.norm(bot)
+    th = math.atan2(d[1], d[0])
+    width = 0.5 * (np.linalg.norm(top) + np.linalg.norm(bot))
+    height = 0.5 * (np.linalg.norm(left) + np.linalg.norm(right))
+    s = max(W * (1 + margin) / width, H * (1 + margin) / height)
+    c = q.mean(0)
+    R = np.array([[math.cos(-th), -math.sin(-th)], [math.sin(-th), math.cos(-th)]])
+    Z = np.eye(3)
+    Z[:2, :2] = s * R
+    Z[:2, 2] = np.array([(W - 1) / 2.0, (H - 1) / 2.0]) - s * R @ c
+    return Z
+
+
+def screen_push_transforms(S_tau, H0, G_j, w, F, z, f, quad, out_wh, b_center, margin: float = 0.04):
+    """The camera pushes into the phone; B never leaves the screen.
+
+    A      = S . H0 . G^w          B -> A frame (window alignment)
+    Z_end  = screen_lock(quad)     A -> output with the screen filling the frame
+    B_end  = Z_end^-1 . F          B placed *on the screen* so that at the end it is F
+    B_A(t) = interp(A, B_end, f)   B on the phone: transparent window -> playing the film
+    Z(t)   = interp(I, Z_end, z)   virtual camera (screen centre travels straight)
+    M(t)   = Z . B_A               B -> output;  z = f = 1  =>  M = F exactly
+    """
+    Gw = power_similarity(G_j, w, b_center)
+    A = S_tau @ H0 @ Gw
+    Z_end = screen_lock(quad, out_wh, margin)
+    B_end = np.linalg.inv(Z_end) @ F
+    B_A = to3(interpolate_about(A[:2], B_end[:2], f, b_center))
+    c = np.asarray(quad, np.float64).mean(0)
+    Z = to3(interpolate_about(np.eye(3)[:2], Z_end[:2], z, c))
+    return A, Z @ B_A, Z
+
+
 def layer_transforms(S_tau, H0, G_j, w, F, z, pivot_a, b_pivot, overzoom: float = 1.0):
     """Return (A, M, Z_a): B->A, B->output, A->output."""
     Gw = power_similarity(G_j, w, b_pivot)

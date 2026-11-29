@@ -71,6 +71,13 @@ class PortalConfig:
     anchor: Anchor = field(default_factory=Anchor)
     # optional anchor QA: {"rows": [y0, y1], "a_x": [x0, x1], "b_roi": [x0, y0, x1, y1], "sky_cols": [x0, x1]}
     seam_check: dict | None = None
+    # push-in style:
+    #   screen_push: the camera pushes into the phone; B stays inside the screen and
+    #                morphs from "transparent window" to "phone playing the film"
+    #   portal     : B spreads out of the phone over A (soft expanding portal)
+    transition: str = "screen_push"
+    screen_fill_margin: float = 0.04  # screen_push end: screen is this much larger than the frame
+    fit_curve: Curve | None = None    # screen_push: window -> fit-to-screen (None = zoom_curve)
     # curves over push-in progress u
     zoom_curve: Curve = field(default_factory=lambda: Curve(0.0, 1.0, "smootherstep"))
     portal_curve: Curve = field(default_factory=lambda: Curve(0.1, 0.85, "smoothstep"))
@@ -101,8 +108,8 @@ class PortalConfig:
         if bad:
             raise PortalConfigError(f"unknown config keys: {sorted(bad)}")
         d = dict(d)
-        for k in ("zoom_curve", "portal_curve", "stab_release_curve", "color_curve", "bars_curve"):
-            if k in d:
+        for k in ("zoom_curve", "portal_curve", "stab_release_curve", "color_curve", "bars_curve", "fit_curve"):
+            if d.get(k) is not None:
                 d[k] = Curve(**d[k])
         if "anchor" in d:
             d["anchor"] = Anchor(**d["anchor"])
@@ -111,6 +118,8 @@ class PortalConfig:
             p = Path(getattr(cfg, k))
             if p and not p.is_absolute():
                 setattr(cfg, k, str((Path(base_dir) / p).resolve()))
+        if cfg.transition not in ("screen_push", "portal"):
+            raise PortalConfigError(f"transition must be 'screen_push' or 'portal', got {cfg.transition!r}")
         if cfg.audio_mode not in ("phone_then_full", "mute"):
             raise PortalConfigError(f"audio_mode must be 'phone_then_full' or 'mute', got {cfg.audio_mode!r}")
         return cfg

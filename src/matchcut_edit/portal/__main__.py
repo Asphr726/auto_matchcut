@@ -73,7 +73,7 @@ def main(argv=None) -> int:
             from .render import render_portal
 
             rep = render_portal(cfg, out, debug=not args.no_debug)
-            keys = ("n_out", "seam", "end_M_minus_F_max", "frame_diff_spikes", "a_uncovered_px_max", "output")
+            keys = ("n_out", "seam", "end_M_minus_F_max", "end_frame_vs_fullframe", "frame_diff_spikes", "a_uncovered_px_max", "output")
             print(json.dumps({k: rep[k] for k in keys}, indent=2))
         elif args.cmd == "inspect":
             from .diagnostics import overlay_for, seam_metric

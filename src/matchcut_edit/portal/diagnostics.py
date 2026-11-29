@@ -53,6 +53,20 @@ def build_report(an, params, diffs, video_path) -> dict:
     last_push = max(f.t for f in an.timeline if f.phase == "push")
     Mend = frame_params(an, an.timeline[last_push])["M"]
     rep["end_M_minus_F_max"] = float(np.abs(Mend - an.F).max())
+    # pixel check: the last push frame vs B placed by F on black (what the tail shows)
+    from .render import b_rect, compose_frame, to_lin, to_srgb
+    from .screen import polygon_sdf
+
+    W, H = cfg.size
+    fr = an.timeline[last_push]
+    got = compose_frame(an, fr).astype(np.int16)
+    ref_b = cv2.warpAffine(an.B[fr.j], an.F[:2], (W, H), flags=cv2.INTER_LINEAR)
+    rect = (an.F[:2, :2] @ b_rect(an).T).T + an.F[:2, 2]
+    ins = np.clip(0.5 - polygon_sdf(rect, np.arange(W), np.arange(H)), 0, 1)[..., None]
+    ref = to_srgb(to_lin(ref_b) * ins).astype(np.int16)  # same linear-light edge coverage as the renderer
+    dpx = np.abs(got - ref)
+    rep["end_frame_vs_fullframe"] = {"mean_abs": float(dpx.mean()), "max_abs": int(dpx.max()),
+                                     "px_over_8": int((dpx.max(2) > 8).sum())}
     rep["seam"] = seam_metric(an)
     rep["quad_failures"] = [i for i, d in enumerate(an.quad_info) if not d["ok"]]
     q = an.quads
@@ -110,7 +124,7 @@ def write_debug(an, out_dir: Path, alphas, frames_small, params) -> None:
 
     t = [p["t"] / cfg.fps for p in params]
     fig, ax = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
-    for k in ("z", "w", "p", "col", "bars"):
+    for k in ("z", "f", "w", "p", "col", "bars"):
         ax[0].plot(t, [p[k] for p in params], label=k)
     ax[0].legend(ncol=5, fontsize=8)
     ax[0].set_ylabel("curve")
