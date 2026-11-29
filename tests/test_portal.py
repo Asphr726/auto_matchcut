@@ -187,6 +187,42 @@ def test_screen_lock_and_push_end_exact():
     assert all(screen.polygon_sdf(q, np.array([x]), np.array([y]))[0, 0] < 0 for x, y in r_out)
 
 
+def test_dolly_transforms():
+    quad = np.array([[537.0, 198.0], [843.0, 205.0], [841.0, 395.0], [535.0, 388.0]])
+    F = camera.letterbox_F((0, 125, 1040, 593), (1280, 720))
+    S = np.array([[1.001, -0.002, 3.0], [0.002, 1.001, -2.0], [0, 0, 1]])
+    G = np.array([[0.97, 0.01, -40], [-0.01, 0.97, -6], [0, 0, 1]])
+    H0 = anchor.similarity_from_anchor(0.875, 0, (266.5, 175), (578.5, 159.2))
+    bc = (519.5, 358.5)
+    A_, M, Zbg, Zfg = camera.dolly_transforms(S, H0, G, 1.0, F, 0.0, quad, (1280, 720), bc)
+    assert np.allclose(Zbg, np.eye(3)) and np.allclose(Zfg, np.eye(3)) and np.allclose(M, A_)
+    for z in (0.3, 0.7):  # B stays locked to the background camera for every z
+        A_, M, Zbg, Zfg = camera.dolly_transforms(S, H0, G, 1.0, F, z, quad, (1280, 720), bc)
+        assert np.allclose(M, Zbg @ A_)
+        assert np.sqrt(np.linalg.det(Zfg[:2, :2])) > np.sqrt(np.linalg.det(Zbg[:2, :2]))  # parallax
+    A_, M, Zbg, Zfg = camera.dolly_transforms(S, H0, G, 1.0, F, 1.0, quad, (1280, 720), bc)
+    assert np.abs(M - F).max() < 1e-9
+    assert np.allclose(Zfg, camera.screen_lock(quad, (1280, 720)))
+
+
+def test_clean_mattes_returns_landmark_to_background():
+    from matchcut_edit.portal import fgmatte
+
+    H_, W_ = 120, 200
+    quad = np.array([[60.0, 60.0], [140.0, 60.0], [140.0, 100.0], [60.0, 100.0]])
+    raw = np.zeros((1, H_, W_), np.float32)
+    raw[0, 55:105, 50:150] = 1.0      # phone + bezel
+    raw[0, 20:55, 95:105] = 1.0       # a "spire" glued on top of the phone
+    raw[0, 40:58, 60:75] = 1.0        # thumb
+    frame = np.full((1, H_, W_, 3), 200, np.uint8)
+    frame[0, 40:58, 60:75] = (210, 160, 150)  # skin
+    m = fgmatte.clean_mattes(raw, quad[None], frame, [[50, 0, 150, 70]], np.zeros((1, 2)))
+    assert m[0, 30, 100] < 0.05       # spire handed back to the background
+    assert m[0, 45, 67] > 0.9         # thumb (skin) stays foreground
+    assert m[0, 56, 100] > 0.9        # bezel just above the screen stays foreground
+    assert m[0, 80, 100] == 1.0       # screen
+
+
 def test_portal_alpha_endpoints():
     hw = (90, 160)
     quad = np.array([[60.0, 30.0], [100.0, 30.0], [100.0, 60.0], [60.0, 60.0]])
@@ -200,8 +236,19 @@ def test_portal_alpha_endpoints():
     assert ah[45, 80] == pytest.approx(1.0) and ah[45, 2] < 0.05  # open near the screen, closed at the far edge
 
 
-@pytest.mark.parametrize("transition", ["screen_push", "portal"])
-def test_render_end_to_end(synth_portal, tmp_path, transition):
+@pytest.mark.parametrize("transition", ["dolly", "screen_push", "portal"])
+def test_render_end_to_end(synth_portal, tmp_path, transition, monkeypatch):
+    from matchcut_edit.portal import fgmatte
+
+    def fake_mattes(clip, frames, fps, mad, cache_dir):  # no GPU server in tests
+        out = np.zeros(frames.shape[:3], np.float32)
+        for i, f in enumerate(frames):
+            g = f.astype(np.int16)
+            dark = (g.max(2) < 40) | ((g[..., 1] - np.maximum(g[..., 0], g[..., 2])) > 40)
+            out[i] = cv2.dilate(dark.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32)
+        return out
+
+    monkeypatch.setattr(fgmatte, "ensure_raw_mattes", fake_mattes)
     cfg = {
         "transition": transition, "a": synth_portal["a"], "b": synth_portal["b"], "size": [W, H], "phone_s": 0.4, "push_s": 0.6,
         "a_arm_poly": [[0, 170], [5, 170], [5, 179], [0, 179]], "a_spire_roi": [150, 6, 171, 60],

@@ -18,7 +18,7 @@ import numpy as np
 from .. import framing, media
 from . import anchor as anc
 from . import color, motion, screen
-from .camera import layer_transforms, letterbox_F, screen_push_transforms
+from .camera import dolly_transforms, layer_transforms, letterbox_F, screen_push_transforms
 from .config import PortalConfig
 from .portal_mask import fields, noise_field, portal_alpha
 from .timeline import Frame, build_timeline, dedup_frames
@@ -59,6 +59,8 @@ class Analysis:
     noise: np.ndarray = None
     pivot_a: tuple = (0.0, 0.0)
     report: dict = field(default_factory=dict)
+    fg: np.ndarray = None         # (Na,H,W) foreground (hand+arm+phone) matte, dolly mode
+    _plates: dict = field(default_factory=dict)  # tau -> background plate with the foreground inpainted
 
 
 def _poly_mask(hw, polys):
@@ -99,7 +101,23 @@ def analyze(cfg: PortalConfig, log=print) -> Analysis:
     col_src = color.stats_over([B[j][y0:y1, x0:x1] for j in js])
     an = Analysis(cfg, A, B, dropped, b_active, quads, qinfo, S, s_info, G, g_info, H0, F, tl, col_src, col_dst,
                   noise_field((H, W), cfg.portal_noise_scale_px, cfg.seed), tuple(quads[0].mean(0)))
+    if cfg.transition == "dolly":
+        from . import fgmatte
+
+        raw = fgmatte.ensure_raw_mattes(cfg.a, A, cfg.fps, cfg.a_drop_dup_mad, cfg.fg_cache_dir)
+        an.fg = fgmatte.clean_mattes(raw, quads, A, cfg.fg_bg_boxes, S[:, :2, 2])
+        log(f"foreground mattes {an.fg.shape} (cache {cfg.fg_cache_dir})")
     return an
+
+
+def bg_plate(an: Analysis, tau: int) -> np.ndarray:
+    """A frame tau with the foreground (hand, arm, phone) inpainted -- only ever seen
+    where the dolly parallax uncovers background that the hand used to hide."""
+    if tau not in an._plates:
+        from .fgmatte import inpaint_plate
+
+        an._plates[tau] = inpaint_plate(an.A[tau], an.fg[tau])
+    return an._plates[tau]
 
 
 def b_center(an: Analysis) -> tuple:
@@ -112,6 +130,15 @@ def frame_params(an: Analysis, fr: Frame) -> dict:
     z = c.zoom_curve(fr.u)
     w = 1.0 - c.stab_release_curve(fr.u)
     col = c.color_strength * (1 - c.color_curve(fr.u))
+    if c.transition == "dolly":
+        # B stays stabilised (locked to A's background) the whole way: the background
+        # camera ends at F . A^-1 for whatever A is, so M == F at u=1 regardless of w,
+        # and B's own camera motion fades in naturally as z -> 1.
+        w = 1.0
+        A_, M, Zbg, Zfg = dolly_transforms(an.S[fr.tau], an.H0, an.G[fr.j], w, an.F, z, an.quads[fr.tau],
+                                           tuple(c.size), b_center(an), c.screen_fill_margin)
+        return {"z": z, "f": z, "w": w, "p": 0.0, "col": col, "bars": c.bars_curve(fr.u), "A": A_, "M": M,
+                "Za": Zbg, "Zfg": Zfg}
     if c.transition == "screen_push":
         f = (c.fit_curve or c.zoom_curve)(fr.u)
         A_, M, Za = screen_push_transforms(an.S[fr.tau], an.H0, an.G[fr.j], w, an.F, z, f, an.quads[fr.tau],
@@ -150,6 +177,8 @@ def compose_frame(an: Analysis, fr: Frame, debug: bool = False):
     occ = screen.occluder_alpha(an.A[fr.tau], q, c.occluder_band_px)
     if c.transition == "screen_push":
         return _compose_screen_push(an, fr, P, a, q, occ, debug)
+    if c.transition == "dolly":
+        return _compose_dolly(an, fr, P, a, q, occ, debug)
     matte = screen.quad_matte(q, (H, W), c.corner_radius_px, c.inset_px, c.matte_feather_px)
     scr = matte * (1 - occ)
     a_out = _warp(a, P["Za"], (W, H), border=cv2.BORDER_REPLICATE)
@@ -225,6 +254,52 @@ def _compose_screen_push(an: Analysis, fr: Frame, P: dict, a: np.ndarray, q: np.
     out = to_lin(b_out) * (scr * inside)[..., None] + to_lin(a_out) * a_w[..., None]
     rgb = to_srgb(out)
     if debug:
+        return rgb, {"alpha": scr * inside, "inside": inside, "portal": np.zeros_like(scr), "screen": scr,
+                     "a_uncovered_px": uncovered, **P}
+    return rgb
+
+
+def _compose_dolly(an: Analysis, fr: Frame, P: dict, a: np.ndarray, q: np.ndarray, occ: np.ndarray, debug: bool):
+    """Dolly toward the phone with B locked to A's background.
+
+    background  : A (foreground inpainted where parallax uncovers it) through Z_bg
+    foreground  : hand + arm + phone body through Z_fg (grows much faster)
+    screen      : B through M = Z_bg . A (always aligned with the background); screen
+                  area beyond B's picture shows A's background, dimming to black with
+                  the bars curve so it ends as the letterbox
+    """
+    c = an.cfg
+    W, H = c.size
+    Zbg, Zfg = P["Za"], P["Zfg"]
+    kbg, kfg = _zoom_of(Zbg), _zoom_of(Zfg)
+    # blend in the clean plate only once the foreground has started to outgrow the background
+    rel = float(np.clip((kfg / kbg - 1.0) / 0.05, 0, 1))
+    r = rel * rel * (3 - 2 * rel)
+    bg_src = a if r <= 0 else np.clip(a * (1 - r) + bg_plate(an, fr.tau) * r + 0.5, 0, 255).astype(np.uint8)
+    a_bg = _warp(bg_src, Zbg, (W, H), border=cv2.BORDER_REPLICATE,
+                 interp=cv2.INTER_CUBIC if kbg > 1.05 else cv2.INTER_LINEAR)
+    a_fg = _warp(a, Zfg, (W, H), border=cv2.BORDER_REPLICATE,
+                 interp=cv2.INTER_CUBIC if kfg > 1.05 else cv2.INTER_LINEAR)
+    fga = np.clip(_warp(an.fg[fr.tau], Zfg, (W, H)), 0, 1)
+    q_out = _apply(Zfg, q)
+    matte = screen.quad_matte(q_out, (H, W), c.corner_radius_px * kfg, np.asarray(c.inset_px, np.float64) * kfg,
+                              c.matte_feather_px)
+    occ_out = np.clip(_warp(occ, Zfg, (W, H)), 0, 1)
+    scr = matte * (1 - occ_out)
+    fga = np.maximum(fga, scr)
+    b = an.B[fr.j]
+    if P["col"] > 1e-4:
+        b = color.reinhard(b, an.col_src, an.col_dst, P["col"], tuple(c.std_ratio_clamp))
+    b_out = _warp(b, P["M"], (W, H))
+    rect_out = _apply(P["M"], b_rect(an))
+    inside = np.clip(0.5 - screen.polygon_sdf(rect_out, np.arange(W), np.arange(H)), 0, 1).astype(np.float32)
+    L_bg = to_lin(a_bg)
+    content = to_lin(b_out) * inside[..., None] + L_bg * ((1 - inside) * (1 - P["bars"]))[..., None]
+    out = content * scr[..., None] + to_lin(a_fg) * (fga - scr)[..., None] + L_bg * (1 - fga)[..., None]
+    rgb = to_srgb(out)
+    if debug:
+        cov = _warp(np.ones((H, W), np.float32), Zbg, (W, H))
+        uncovered = int(((1 - cov) * (1 - fga) > 0.02).sum())
         return rgb, {"alpha": scr * inside, "inside": inside, "portal": np.zeros_like(scr), "screen": scr,
                      "a_uncovered_px": uncovered, **P}
     return rgb

@@ -76,6 +76,24 @@ def screen_push_transforms(S_tau, H0, G_j, w, F, z, f, quad, out_wh, b_center, m
     return A, Z @ B_A, Z
 
 
+def dolly_transforms(S_tau, H0, G_j, w, F, z, quad, out_wh, b_center, margin: float = 0.04):
+    """A dolly toward the phone: near things (hand, phone) grow much faster than the
+    far background, and B stays locked to the background the whole way.
+
+    A      = S . H0 . G^w                 B -> A frame
+    Z_bg   = interp(I, F . A^-1, z)       A background -> output (ends with B == F)
+    Z_fg   = interp(I, screen_lock, z)    A foreground (hand+phone) -> output (screen fills frame)
+    M      = Z_bg . A                     B -> output: window-aligned for every z, F at z = 1
+    Both cameras pivot on the screen centre, so the phone stage (z = 0) is untouched.
+    """
+    Gw = power_similarity(G_j, w, b_center)
+    A = S_tau @ H0 @ Gw
+    c = np.asarray(quad, np.float64).mean(0)
+    Z_bg = to3(interpolate_about(np.eye(3)[:2], (F @ np.linalg.inv(A))[:2], z, c))
+    Z_fg = to3(interpolate_about(np.eye(3)[:2], screen_lock(quad, out_wh, margin)[:2], z, c))
+    return A, Z_bg @ A, Z_bg, Z_fg
+
+
 def layer_transforms(S_tau, H0, G_j, w, F, z, pivot_a, b_pivot, overzoom: float = 1.0):
     """Return (A, M, Z_a): B->A, B->output, A->output."""
     Gw = power_similarity(G_j, w, b_pivot)
