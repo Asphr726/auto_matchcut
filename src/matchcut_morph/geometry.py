@@ -6,7 +6,7 @@ Conventions
   to *destination* pixel coords, i.e. the matrix you would pass to ``cv2.warpAffine``.
 * A similarity is parameterised as ``(log_s, theta, tx, ty)``: ``x' = s R(theta) x + t``.
   Interpolation happens in this space (log-scale, angle, translation), never by
-  lerping raw matrix coefficients (spec §Stage 4).
+  lerping raw matrix coefficients.
 """
 from __future__ import annotations
 

@@ -1,10 +1,9 @@
 .venv/
-outputs/
-cache/
-docs/
-weights/
 __pycache__/
 *.pyc
 .pytest_cache/
-examples/
+*.egg-info/
+build/
+dist/
+outputs/
 .DS_Store

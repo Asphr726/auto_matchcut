@@ -1,4 +1,4 @@
-"""Anchor-Lock & Release camera path (spec Stage 4).
+"""Anchor-Lock & Release camera path.
 
 B starts at the cut with the alignment R* (anchor locked onto A's composition),
 holds it for ``hold`` frames, then eases back to its native framing (identity) over

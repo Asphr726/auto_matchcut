@@ -9,8 +9,6 @@ clip always means the same picture whether decoded at analysis or render resolut
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import subprocess
 from dataclasses import asdict, dataclass
@@ -117,35 +115,6 @@ def read_frames(path: str, work_fps: float, size=None, start_frame=0, end_frame=
     return np.stack(frames)
 
 
-def analysis_size(info: VideoInfo, width: int) -> tuple[int, int]:
-    return width, _even(width * info.height / info.width)
-
-
-def cache_key(path: str, *parts) -> str:
-    st = os.stat(path)
-    h = hashlib.sha1(json.dumps([os.path.abspath(path), st.st_size, int(st.st_mtime), *parts]).encode())
-    return h.hexdigest()[:16]
-
-
-def load_analysis_frames(path: str, work_fps: float, width: int, cache_dir: str | None) -> np.ndarray:
-    """All CFR frames of a clip at analysis width (cached as .npy)."""
-    info = probe(path)
-    size = analysis_size(info, width)
-    if cache_dir:
-        Path(cache_dir).mkdir(parents=True, exist_ok=True)
-        f = Path(cache_dir) / f"frames_{cache_key(path, work_fps, size)}.npy"
-        if f.exists():
-            try:
-                return np.load(f)
-            except (ValueError, OSError, EOFError):
-                f.unlink(missing_ok=True)  # corrupt/truncated cache -> re-decode
-    arr = read_frames(path, work_fps, size)
-    if cache_dir:
-        tmp = f.with_suffix(f".tmp{os.getpid()}.npy")
-        np.save(tmp, arr)
-        os.replace(tmp, f)  # atomic: never leave a half-written cache file
-    return arr
-
 
 class VideoWriter:
     """Pipe RGB frames to ffmpeg -> H.264 yuv420p MP4 (silent)."""
@@ -193,3 +162,32 @@ def probe_output(path: str) -> dict:
         "width": info.width, "height": info.height, "fps": info.fps, "duration": info.duration,
         "codec": info.codec, "yuv420p": "yuv420p" in txt, "n_frames": n,
     }
+
+
+def mux_crossfade_audio(video: str, a: tuple[str, bool, float, float], b: tuple[str, bool, float, float],
+                        fade_s: float, bitrate: str = "192k") -> None:
+    """Add a soundtrack to a silent ``video`` in place: ``a`` / ``b`` are (path, has_audio, source
+    start s, length s). A's piece plays first, B's piece follows, and the two overlap by ``fade_s``
+    (equal-power crossfade). A clip without sound contributes silence; the picture sets the length."""
+    parts, inputs = [], ["-i", video]
+    for k, (path, has, t0, dur) in enumerate((a, b)):
+        dur = max(dur, 1e-3)
+        if has:
+            inputs += ["-i", path]
+            parts.append(f"[{len(inputs) // 2 - 1}:a]atrim=start={t0:.6f}:duration={dur:.6f},asetpts=PTS-STARTPTS,"
+                         f"aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur={dur:.6f}[s{k}]")
+        else:
+            parts.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.6f}[s{k}]")
+    fade = max(0.0, min(fade_s, a[3], b[3]))
+    if fade > 1e-3:
+        parts.append(f"[s0][s1]acrossfade=d={fade:.6f}:c1=qsin:c2=qsin,apad[aout]")
+    else:
+        parts.append("[s0][s1]concat=n=2:v=0:a=1,apad[aout]")
+    tmp = str(Path(video).with_suffix(".mux.mp4"))
+    cmd = [ffmpeg_exe(), "-v", "error", "-y", *inputs, "-filter_complex", ";".join(parts), "-map", "0:v",
+           "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", bitrate, "-shortest", "-movflags", "+faststart", tmp]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        Path(tmp).unlink(missing_ok=True)
+        raise MediaError(f"audio mux failed: {r.stderr.strip()[-400:]}")
+    os.replace(tmp, video)
