@@ -170,6 +170,9 @@ def test_global_preset_render(keys, key_a):
     assert meta["glasses_detected"] is True
     assert meta["glasses_mask_pixels"] > 0
     assert meta["glasses_fade"] == [0.22, 0.36]
+    assert meta["bg_defocus_profile"] == {
+        "bg_blur_in": [0.20, 0.32], "bg_blur_out": [0.46, 0.60],
+    }
     for index in (0, 59):
         expected = cv2.imread(str(golden / f"{index:04d}.png"))
         assert cv2.PSNR(frames[index], expected) >= 45

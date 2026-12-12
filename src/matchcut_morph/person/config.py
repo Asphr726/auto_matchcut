@@ -30,6 +30,8 @@ class PersonEdit:
     bg_mode: str = "global"
     bg: Interval | None = (0.48, 0.78)
     bg_blur: float = 12
+    bg_blur_in: Interval | None = None
+    bg_blur_out: Interval | None = None
     res: tuple[int, int] = (1920, 1080)
     key_frames: str = "auto"
     flip_b: bool = False
@@ -44,6 +46,10 @@ class PersonEdit:
             raise ValueError("bg_mode must be 'front' or 'global'")
         if self.bg_mode == "global" and self.bg is None:
             raise ValueError("global mode requires a bg interval")
+        if (self.bg_blur_in is None) != (self.bg_blur_out is None):
+            raise ValueError("bg_blur_in and bg_blur_out must both be set or both be None")
+        if self.bg_mode == "front" and self.bg_blur_in is not None:
+            raise ValueError("bg_blur_in and bg_blur_out require bg_mode='global'")
         if (self.n is not None and self.n < 2) or min(self.user_stop, self.soft, self.valid_feather) <= 0:
             raise ValueError("need n >= 2 and positive user_stop, soft and valid_feather")
 
@@ -57,8 +63,9 @@ class PersonEdit:
 
     @classmethod
     def global_preset(cls) -> PersonEdit:
-        return cls(reveal=(0.30, 0.66), body_pri=0.7, bg=(0.50, 0.66),
-                   bg_blur=26, glasses_fade=(0.22, 0.36))
+        return cls(head=(0.25, 0.50), reveal=(0.28, 0.52), body_pri=0.7, bg=(0.30, 0.48),
+                   bg_blur=26, bg_blur_in=(0.20, 0.32), bg_blur_out=(0.46, 0.60),
+                   glasses_fade=(0.22, 0.36))
 
     @classmethod
     def from_dict(cls, values: dict) -> PersonEdit:

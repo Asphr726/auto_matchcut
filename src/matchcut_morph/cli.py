@@ -45,8 +45,8 @@ def _person_edit(values, preset="person_global"):
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
                     any(type(v) is not int or v < 12 or v % 2 for v in value)):
                 raise ValueError("res must be a pair of even integers >= 12")
-        elif isinstance(defaults[key], tuple) or key == "glasses_fade":
-            if key in ("bg", "glasses_fade") and value is None:
+        elif isinstance(defaults[key], tuple) or key in ("glasses_fade", "bg_blur_in", "bg_blur_out"):
+            if key in ("bg", "glasses_fade", "bg_blur_in", "bg_blur_out") and value is None:
                 continue
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
                     any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)

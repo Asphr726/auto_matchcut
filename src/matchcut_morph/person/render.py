@@ -86,6 +86,10 @@ def render_transition(
         "camera_track": track.diagnostics, "lab": {"u": st_u.to_dict(), "m": st_m.to_dict()},
         "glasses_detected": mask_pixels > 0, "glasses_mask_pixels": mask_pixels,
         "glasses_fade": list(edit.glasses_fade) if edit.glasses_fade is not None else None,
+        "bg_defocus_profile": (
+            {"bg_blur_in": list(edit.bg_blur_in), "bg_blur_out": list(edit.bg_blur_out)}
+            if edit.bg_blur_in is not None else "triangular"
+        ),
     }
     for k, t in enumerate(timing.ts):
         e = ramp(t, edit.cam)

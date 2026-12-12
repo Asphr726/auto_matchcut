@@ -24,7 +24,7 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_global
 
 Choose a preset with `--preset` or `-p`.
 
-- `person_global` (default) fades detected eyeglass frames from A so they don't linger over B's face. B's collar arrives closer to the head swap, and a shorter, more strongly blurred background dissolve reduces double exposure.
+- `person_global` (default) starts the head switch first, then switches the person and background together under a held defocus that clears after the switch. Detected eyeglass frames from A fade so they don't linger over B's face.
 - `person_reference` reproduces the original global reference film using `PersonEdit()`. It leaves glasses untouched and uses the original body and background timing.
 - `person_front` reveals B with an expanding front.
 
@@ -56,9 +56,9 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 | `film_go` | `[0.55,1.0]` | B accelerates to full speed |
 | `cam` | `[0.0,0.58]` | Push-in interval |
 | `mu` | `[0.20,0.58]` | Shape interpolation interval |
-| `head` | `[0.25,0.53]` | Head texture transition interval |
+| `head` | `[0.25,0.50]` | Head texture transition interval |
 | `glasses_fade` | `[0.22,0.36]` | Fade detected glasses from A over this interval. Set to `null` to disable |
-| `reveal` | `[0.30,0.66]` | Body and background reveal interval |
+| `reveal` | `[0.28,0.52]` | Body reveal interval |
 | `soft` | `0.12` | Reveal front width as a fraction of image diagonal |
 | `noise_amp` | `0.07` | Reveal front noise amplitude |
 | `body_pri` | `0.7` | Priority given to revealing the person |
@@ -72,8 +72,10 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 | `seed` | `3` | Reveal noise seed |
 | `warp_mask` | `0` | Restriction of deformation to the person region |
 | `bg_mode` | `global` | `global` or `front` background reveal |
-| `bg` | `[0.50,0.66]` | Global background dissolve interval |
+| `bg` | `[0.30,0.48]` | Global background dissolve interval |
 | `bg_blur` | `26` | Global background blur in output pixels |
+| `bg_blur_in` | `[0.20,0.32]` | Interval for background defocus to rise; set both blur intervals to `null` for triangular defocus |
+| `bg_blur_out` | `[0.46,0.60]` | Interval for background defocus to fall; set both blur intervals to `null` for triangular defocus |
 | `res` | `[1920,1080]` | Output width and height; must be 16:9 (other aspect ratios are rejected) |
 
 ### Fixtures mode
