@@ -22,7 +22,7 @@ cd auto_matchcut
 uv venv --python 3.11 && uv pip install -e .          # 或：python -m venv .venv && .venv/bin/pip install -e .
 
 # 可选功能
-uv pip install -e ".[face]"     # --face：人脸五官对齐（MediaPipe，CPU 即可）
+# --face 的 MediaPipe 依赖已包含在基本安装中（CPU 即可）
 uv pip install -e ".[sam2]"     # --sam2：SAM 2.1 逐帧 mask（建议有 GPU）
 ```
 
