@@ -134,7 +134,15 @@ def active_picture(samples: np.ndarray) -> tuple[int, int, int, int]:
     return y0, y1, x0, x1
 
 
+def _validate_resolution(res):
+    if len(res) != 2 or any(type(v) is not int or v <= 0 for v in res):
+        raise ValueError('res must contain two positive integers')
+    if res[0] * 9 != res[1] * 16:
+        raise ValueError('source detection supports only 16:9 output resolutions')
+
+
 def _aspect_crop(bounds, res):
+    _validate_resolution(res)
     y0, y1, x0, x1 = bounds
     rw, rh = res
     width, height = x1 - x0, y1 - y0
@@ -204,8 +212,7 @@ def _cadence(differences, fps):
 def detect_source_geometry(video_a, video_b, res=(1920, 1080)) -> SourceGeometry:
     """Inspect both clips, preserving the legacy reference cut's duration policy."""
     from .sources import native_frames
-    if len(res) != 2 or any(type(v) is not int or v <= 0 for v in res):
-        raise ValueError('res must contain two positive integers')
+    _validate_resolution(res)
     try:
         user = detect_user_geometry(video_a)
     except (OSError, media.MediaError) as exc:
@@ -234,6 +241,8 @@ def detect_source_geometry(video_a, video_b, res=(1920, 1080)) -> SourceGeometry
         notes = (
             'Edge-connected black bars use luminance mean/variance; static text groups exclude UI.',
             f'Render margins shrink to multiples of {step} source pixels for an integral output offset.',
+            f'B native rate is the unsnapped media.probe average ({info.fps:g} fps); '
+            f'unique cadence is {fps:g} fps.',
         )
         if user.user_fps != user.user_fps_native:
             notes += (f'A measured {user.user_fps_native:g} fps uses nominal {user.user_fps:g} fps '

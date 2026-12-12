@@ -35,7 +35,7 @@ class SourceGeometry:
     user_rows: tuple[int, int] | None = None
     user_cols_169: tuple[int, int] | None = None
     user_fps_native: float = 30.0
-    film_fps_native: float = 60.0
+    film_fps_native: float = 60.0      # media.probe native average (59.98 on reference), unsnapped
     pulldown: bool = True
     film_uniq: tuple[int, ...] = ()
     detection_notes: tuple[str, ...] = ()

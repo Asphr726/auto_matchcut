@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from matchcut_morph.person import sources
-from matchcut_morph.person.detect import _cadence, detect_source_geometry, detection_report
+from matchcut_morph.person.detect import _aspect_crop, _cadence, detect_source_geometry, detection_report
 from matchcut_morph.person.keyframes import SourceGeometry
 
 
@@ -72,6 +72,17 @@ def test_letterbox_and_pillarbox(videos):
     assert pillar.film_rows == (9, 81)
 
 
+@pytest.mark.parametrize("res", [(640, 480), (1080, 1920), (1920, 1082)])
+def test_detection_rejects_unsupported_output_aspects(tmp_path, res):
+    # Invalid output must fail before trying to inspect either source.
+    a, b = tmp_path / "missing-a.mp4", tmp_path / "missing-b.mp4"
+    for detect in (detect_source_geometry, SourceGeometry.detect):
+        with pytest.raises(ValueError, match="only 16:9 output resolutions"):
+            detect(a, b, res)
+    with pytest.raises(ValueError, match="only 16:9 output resolutions"):
+        _aspect_crop((0, 90, 0, 160), res)
+
+
 def test_static_text_strip_is_excluded(videos):
     geom = detect_source_geometry(videos["a"], videos["text"])
     assert geom.film_cols_src[1] <= 240
@@ -88,6 +99,7 @@ def test_static_text_strip_is_excluded(videos):
 def test_pulldown_and_native_cadence(videos):
     telecine = detect_source_geometry(videos["a"], videos["telecine"])
     assert telecine.pulldown
+    assert telecine.film_fps_native == pytest.approx(60, abs=0.1)
     assert telecine.film_fps_unique == pytest.approx(24, abs=0.1)
     film = sources.FilmSource(videos["telecine"], telecine, (1920, 1080), 0)
     assert 0.35 <= len(film.uniq) / telecine.pulldown_scan <= 0.45
@@ -95,6 +107,7 @@ def test_pulldown_and_native_cadence(videos):
     for name in ("native", "still"):
         geom = detect_source_geometry(videos["a"], videos[name])
         assert not geom.pulldown
+        assert geom.film_fps_native == pytest.approx(30, abs=0.1)
         assert geom.film_fps_unique == pytest.approx(30, abs=0.1)
         film = sources.FilmSource(videos[name], geom, (1920, 1080), 0)
         assert film.uniq == list(range(1, geom.pulldown_scan + 1))
