@@ -19,10 +19,16 @@ Automatic analysis downloads InsightFace `buffalo_l`, MediaPipe `pose_landmarker
 ## Usage
 
 ```bash
-matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_ref
+matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_global
 ```
 
-Choose `--preset person_global` (default) for a global background dissolve or `--preset person_front` for an expanding reveal. The short form is `-p`. Repeat `--set KEY=VALUE` to override the preset, regardless of argument order. Values accept JSON numbers, booleans and arrays. Quote arrays for the shell.
+Choose a preset with `--preset` or `-p`.
+
+- `person_global` (default) fades detected eyeglass frames from A so they don't linger over B's face. B's collar arrives closer to the head swap, and a shorter, more strongly blurred background dissolve reduces double exposure.
+- `person_reference` reproduces the original global reference film using `PersonEdit()`. It leaves glasses untouched and uses the original body and background timing.
+- `person_front` reveals B with an expanding front.
+
+Repeat `--set KEY=VALUE` to override the preset, regardless of argument order. Values accept JSON numbers, booleans, null and arrays. Quote arrays for the shell. For example, `--set glasses_fade=null` keeps A's glasses and `--set bg_mode=front` selects the front preset.
 
 ```bash
 matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
@@ -39,7 +45,7 @@ Nearly equal face sizes use translation. A smaller face in B produces a pull-out
 
 ### Edit parameters
 
-Intervals below are fractions of transition progress, from 0 to 1. Defaults reproduce the global reference.
+Intervals below are fractions of transition progress, from 0 to 1. Defaults shown are for `person_global`. `PersonEdit()` and `person_reference` use the reference values.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -51,10 +57,11 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults repr
 | `cam` | `[0.0,0.58]` | Push-in interval |
 | `mu` | `[0.20,0.58]` | Shape interpolation interval |
 | `head` | `[0.25,0.53]` | Head texture transition interval |
-| `reveal` | `[0.27,0.85]` | Body and background reveal interval |
+| `glasses_fade` | `[0.22,0.36]` | Fade detected glasses from A over this interval. Set to `null` to disable |
+| `reveal` | `[0.30,0.66]` | Body and background reveal interval |
 | `soft` | `0.12` | Reveal front width as a fraction of image diagonal |
 | `noise_amp` | `0.07` | Reveal front noise amplitude |
-| `body_pri` | `0.40` | Priority given to revealing the person |
+| `body_pri` | `0.7` | Priority given to revealing the person |
 | `head_grow` | `0.05` | Head region dilation relative to weight-map width |
 | `excl_body` | `1.0` | Exclude B's clothing from head weight |
 | `color_amt` | `0.5` | Colour transfer amount |
@@ -65,8 +72,8 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults repr
 | `seed` | `3` | Reveal noise seed |
 | `warp_mask` | `0` | Restriction of deformation to the person region |
 | `bg_mode` | `global` | `global` or `front` background reveal |
-| `bg` | `[0.48,0.78]` | Global background dissolve interval |
-| `bg_blur` | `12` | Global background blur in output pixels |
+| `bg` | `[0.50,0.66]` | Global background dissolve interval |
+| `bg_blur` | `26` | Global background blur in output pixels |
 | `res` | `[1920,1080]` | Output width and height; must be 16:9 (other aspect ratios are rejected) |
 
 ### Fixtures mode

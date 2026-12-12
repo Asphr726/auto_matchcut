@@ -56,6 +56,10 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
         note = "; selected the largest face by bounding box" if faces and faces > 1 else ""
         lines.append(f"- Side {side}: face count = {faces if faces is not None else 'not recorded'}{note}")
     lines.append(f"- Key frames (one-based): A {geom.user_key_frame}, B {geom.film_key_frame}")
+    detected = "yes" if meta["glasses_detected"] else "no"
+    fade = meta["glasses_fade"]
+    lines.append(f"- A glasses detected = {detected}, mask pixels = {meta['glasses_mask_pixels']}, "
+                 f"fade interval = {fade if fade is not None else 'off (detection skipped)'}")
     for score in meta.get("key_frame_scores", []):
         lines.append(f"- A {score['a']['frame']} / B {score['b']['frame']} score (lower wins) = "
                      f"{score['total']:.6f} (pose {score['pose']:.6f}, scale {score['scale']:.6f}, "

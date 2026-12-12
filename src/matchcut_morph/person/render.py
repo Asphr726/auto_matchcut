@@ -13,6 +13,7 @@ from .camtrack import CameraTrack
 from .config import PersonEdit
 from .flowinterp import FlowInterpolator, ramp, timeline
 from .geometry import Geometry
+from .glasses import GlassesFade
 from .keyframes import KeyAnalysis, SourceGeometry
 from .sources import FilmSource, UserSource
 from .weights import Weights, blur_background
@@ -68,9 +69,14 @@ def render_transition(
         _mirror_film(film, ow)
     flow = FlowInterpolator(user, film, geom)
     track = CameraTrack(film, analysis.m.person, edit.res, so, timing.need_j)
-    st_u = color.stats(user[geom.user_key_frame])
+    key_a = user[geom.user_key_frame]
+    st_u = color.stats(key_a)
     st_m = color.stats(film[0][:, film.pad_o:film.pad_o + ow])
     weights = Weights(analysis, edit, geom, film.margin)
+    glasses = None
+    if edit.glasses_fade is not None:
+        glasses = GlassesFade(key_a, analysis.u, edit.glasses_fade)
+    mask_pixels = glasses.pixels if glasses is not None else 0
     meta = {
         "user_key_frame": geom.user_key_frame, "film_key_frame": geom.film_key_frame,
         "fps": geom.user_fps, "flip_b": edit.flip_b, "warnings": warnings,
@@ -78,13 +84,19 @@ def render_transition(
         "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
         "res": list(edit.res), "s": geometry.s, "c": geometry.c.tolist(), "Rint": timing.Rint,
         "camera_track": track.diagnostics, "lab": {"u": st_u.to_dict(), "m": st_m.to_dict()},
+        "glasses_detected": mask_pixels > 0, "glasses_mask_pixels": mask_pixels,
+        "glasses_fade": list(edit.glasses_fade) if edit.glasses_fade is not None else None,
     }
     for k, t in enumerate(timing.ts):
         e = ramp(t, edit.cam)
         camera = track.at(timing.Tf[k] * geom.film_fps_unique)
         warp = geometry.warp(camera, e, ramp(t, edit.mu))
         maps = warp.maps(*geometry.full)
-        iu = cv2.remap(flow.user_at(timing.tau[k]), maps.ux, maps.uy, cv2.INTER_LANCZOS4,
+        tau = timing.tau[k]
+        a = flow.user_at(tau)
+        if glasses is not None:
+            a = glasses.apply(a, tau, t)
+        iu = cv2.remap(a, maps.ux, maps.uy, cv2.INTER_LANCZOS4,
                        borderMode=cv2.BORDER_REFLECT_101)
         iu = color.sharpen(iu, edit.sharpen, e, so, geometry.s)
         im = cv2.remap(flow.film_at(timing.Tf[k]),

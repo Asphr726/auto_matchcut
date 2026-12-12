@@ -248,10 +248,14 @@ def test_cli_presets_and_overrides(monkeypatch):
     seen = []
     monkeypatch.setattr(pipeline, "render_film", lambda a, b, out, edit: seen.append(edit))
     args = ["-a", "a", "-b", "b", "-o", "out"]
-    for options in ([], ["--preset", "person_global"], ["--preset", "person_front"],
+    for options in ([], ["--preset", "person_global"], ["--preset", "person_reference"],
+                    ["--preset", "person_reference", "--set", "bg_mode=global"],
+                    ["--preset", "person_front"],
+                    ["--preset", "person_front", "--set", "bg_mode=global"],
                     ["--set", "n=81", "--preset", "person_front", "--set", "bg_blur=4"]):
         assert cli.main(args + options) == 0
-    assert seen == [PersonEdit(), PersonEdit(), PersonEdit.front(), replace(PersonEdit.front(), n=81, bg_blur=4)]
+    assert seen == [PersonEdit.global_preset(), PersonEdit.global_preset(), PersonEdit(), PersonEdit(),
+                    PersonEdit.front(), PersonEdit.global_preset(), replace(PersonEdit.front(), n=81, bg_blur=4)]
     for invalid in ("flip_b=1", "key_frames=middle"):
         assert cli.main(args + ["--set", invalid]) == 2
 
