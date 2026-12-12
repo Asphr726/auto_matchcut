@@ -24,7 +24,7 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_global
 
 Choose a preset with `--preset` or `-p`.
 
-- `person_global` (default) starts the head switch first, then switches the person and background together under a held defocus that clears after the switch. Detected eyeglass frames from A fade so they don't linger over B's face.
+- `person_global` (default) starts the head switch first, then switches the person and background together under a held defocus that clears after the switch. B starts moving as the head switch begins, so it does not hold still after the switch. Detected eyeglass frames from A fade so they don't linger over B's face.
 - `person_reference` reproduces the original global reference film using `PersonEdit()`. It leaves glasses untouched and uses the original body and background timing.
 - `person_front` reveals B with an expanding front.
 
@@ -53,7 +53,7 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 | `flip_b` | `false` | Mirror B horizontally |
 | `n` | `round(2 × fps)` | Transition frame count, 60 at 30 fps. An explicit count overrides the two-second default |
 | `user_stop` | `0.28` | A slows to a stop over this initial interval |
-| `film_go` | `[0.55,1.0]` | B accelerates to full speed |
+| `film_go` | `[0.30,0.70]` | B accelerates from its key frame to full speed over this interval |
 | `cam` | `[0.0,0.58]` | Push-in interval |
 | `mu` | `[0.20,0.58]` | Shape interpolation interval |
 | `head` | `[0.25,0.50]` | Head texture transition interval |

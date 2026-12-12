@@ -63,8 +63,9 @@ class PersonEdit:
 
     @classmethod
     def global_preset(cls) -> PersonEdit:
-        return cls(head=(0.25, 0.50), reveal=(0.28, 0.52), body_pri=0.7, bg=(0.30, 0.48),
-                   bg_blur=26, bg_blur_in=(0.20, 0.32), bg_blur_out=(0.46, 0.60),
+        # B starts moving as the head switch begins, so it never holds still once it is on screen.
+        return cls(film_go=(0.30, 0.70), head=(0.25, 0.50), reveal=(0.28, 0.52), body_pri=0.7,
+                   bg=(0.30, 0.48), bg_blur=26, bg_blur_in=(0.20, 0.32), bg_blur_out=(0.46, 0.60),
                    glasses_fade=(0.22, 0.36))
 
     @classmethod

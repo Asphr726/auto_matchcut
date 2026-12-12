@@ -173,9 +173,13 @@ def test_global_preset_render(keys, key_a):
     assert meta["bg_defocus_profile"] == {
         "bg_blur_in": [0.20, 0.32], "bg_blur_out": [0.46, 0.60],
     }
-    for index in (0, 59):
-        expected = cv2.imread(str(golden / f"{index:04d}.png"))
-        assert cv2.PSNR(frames[index], expected) >= 45
+    expected = cv2.imread(str(golden / "0000.png"))
+    assert cv2.PSNR(frames[0], expected) >= 45
+    # B starts earlier in this preset, so its last frame shows later B footage than the golden film.
+    # At t=1 only B's timing matters: the reference parameters with the same film_go must agree.
+    rendered = []
+    render_transition(A, B, keys, PersonEdit(film_go=edit.film_go), on_frame=rendered.append)
+    assert cv2.PSNR(frames[59], rendered[-1]) >= 45
 
     # Project the original eye band through the same spatial warp into the
     # output frame, then compare only pixels sampling that source region.
