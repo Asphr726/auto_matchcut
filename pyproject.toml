@@ -1,7 +1,7 @@
 [project]
 name = "matchcut-morph"
 version = "0.2.0"
-description = "Join two videos with an object-centric morph at a matched subject (match-cut morph transition)"
+description = "Create a person-to-person match-cut transition between two videos"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
@@ -15,8 +15,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# SAM 2.1 mask propagation (--sam2); a CUDA GPU is recommended
-sam2 = ["torch>=2.3", "torchvision>=0.18", "sam2==1.1.0", "huggingface_hub"]
 dev = ["pytest>=8"]
 
 [project.scripts]
