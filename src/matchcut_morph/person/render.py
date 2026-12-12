@@ -62,7 +62,8 @@ def render_transition(
     remaining = geom.film_last_frame - geom.film_key_frame + 1
     if geom.pulldown_scan > remaining:
         geom = replace(geom, pulldown_scan=remaining)
-    film = FilmSource(video_b, geom, edit.res, timing.need_j)
+    # Long edits scan past the detection window until the join's unique frame is found.
+    film = FilmSource(video_b, geom, edit.res, timing.need_j, min_unique=timing.film_next_j)
     if edit.flip_b:
         _mirror_film(film, ow)
     flow = FlowInterpolator(user, film, geom)

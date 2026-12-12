@@ -90,8 +90,10 @@ def _viable_films(path, geom, edit, films, timing):
     # Scan the union of the candidates' render windows once. FilmSource compares
     # consecutive native frames, so subtracting the key's index also handles a
     # candidate that falls in the middle of a run of duplicate frames.
+    window = timing.film_scan(geom)  # the same window the renderer scans
+
     def scan_end(frame):
-        return min(geom.film_last_frame, frame + geom.pulldown_scan - 1)
+        return min(geom.film_last_frame, frame + window - 1)
 
     first = min(c.frame for c in films)
     last = scan_end(max(c.frame for c in films))

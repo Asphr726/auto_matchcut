@@ -32,6 +32,14 @@ class Timeline:
         target = self.film_next_j
         return min(i for i, unique in u_of_i.items() if unique == target)
 
+    def film_scan(self, geom) -> int:
+        """Native B frames to scan from the key frame: the detection window, extended when the
+        transition needs more unique frames than it holds (long edits). Two unique frames of slack
+        cover the join; the reference (79 frames, 13 unique needed) keeps its exact window."""
+        unique = max(self.need_j, self.film_next_j) + 2
+        per_unique = geom.film_fps_native / self.film_fps_unique if geom.pulldown else 1.0
+        return max(geom.pulldown_scan, int(np.ceil(unique * per_unique)) + 2)
+
 
 def timeline(edit, geom):
     edit = edit.at_fps(geom.user_fps)

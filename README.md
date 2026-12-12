@@ -67,7 +67,7 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults repr
 | `bg_mode` | `global` | `global` or `front` background reveal |
 | `bg` | `[0.48,0.78]` | Global background dissolve interval |
 | `bg_blur` | `12` | Global background blur in output pixels |
-| `res` | `[1920,1080]` | Output width and height |
+| `res` | `[1920,1080]` | Output width and height; must be 16:9 (other aspect ratios are rejected) |
 
 ### Fixtures mode
 

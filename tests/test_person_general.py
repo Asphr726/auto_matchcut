@@ -100,7 +100,8 @@ def test_selection_skips_infeasible_cuts_in_35_frame_movie(monkeypatch):
     selected, _ = keyselect.select_keyframes("a", "b", replace(geom, film_last_frame=25), edit)
     assert selected == replace(geom, film_last_frame=25)
     with pytest.raises(analysis.AnalysisError, match="Side B, frame 1.*unique frames"):
-        keyselect.select_keyframes("a", "b", replace(geom, pulldown_scan=22), edit)
+        # The detection window (pulldown_scan) no longer bounds the render; the clip end does.
+        keyselect.select_keyframes("a", "b", replace(geom, film_last_frame=24), edit)
     with pytest.raises(analysis.AnalysisError, match="Side A, frame 10.*slowdown"):
         keyselect.select_keyframes("a", "b", replace(geom, user_key_frame=10), edit)
 
@@ -253,3 +254,43 @@ def test_cli_presets_and_overrides(monkeypatch):
     assert seen == [PersonEdit(), PersonEdit(), PersonEdit.front(), replace(PersonEdit.front(), n=81, bg_blur=4)]
     for invalid in ("flip_b=1", "key_frames=middle"):
         assert cli.main(args + ["--set", invalid]) == 2
+
+
+def test_film_scan_follows_the_timeline():
+    # Reference: the detection window already holds every unique frame the cut needs.
+    geom = SourceGeometry()
+    assert timeline(PersonEdit(), geom).film_scan(geom) == geom.pulldown_scan == 79
+    # A 6 s transition on 24p-in-60p needs unique frames well past the 79-frame window.
+    long = timeline(PersonEdit(n=180), geom)
+    scan = long.film_scan(geom)
+    required = max(long.need_j, long.film_next_j)
+    assert required >= 32 and scan > 79
+    assert scan * geom.film_fps_unique / geom.film_fps_native >= required + 2
+    # Without pulldown every native frame is unique.
+    plain = replace(geom, pulldown=False, pulldown_scan=10, film_fps_native=30.0, film_fps_unique=30.0)
+    t = timeline(PersonEdit(n=180), plain)
+    assert t.film_scan(plain) >= max(t.need_j, t.film_next_j) + 2
+
+
+def test_film_source_scans_past_detection_window(monkeypatch):
+    # 2:3 pulldown-like cadence: every native frame value repeats, so ~40% of frames are unique.
+    pattern = [v for k in range(40) for v in [k] * (2 if k % 2 else 3)]
+    calls = []
+
+    def native(path, first, last):
+        calls.append((first, last))
+        for i in range(first, last + 1):
+            yield np.full((60, 108, 3), 5 * pattern[i - 1], np.uint8)
+
+    monkeypatch.setattr(sources, "native_frames", native)
+    geom = SourceGeometry(design_w=96, design_h=60, film_rows=(0, 60), film_cols_169=(4, 100),
+                          film_cols_src=(0, 108), pulldown_scan=10, film_last_frame=len(pattern))
+    short = sources.FilmSource("b", geom, (96, 60), need_j=2)
+    assert calls == [(1, 10)] and len(short.uniq) == 4
+    calls.clear()
+    long = sources.FilmSource("b", geom, (96, 60), need_j=12, min_unique=13)
+    assert calls == [(1, 10), (11, len(pattern))]
+    assert len(long.uniq) == 14 and long.uniq[13] == max(long.u_of_i)
+    assert sorted(long.frames) == list(range(13))
+    with pytest.raises(ValueError, match="need more unique"):
+        sources.FilmSource("b", geom, (96, 60), need_j=len(pattern))

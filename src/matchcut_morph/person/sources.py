@@ -39,9 +39,11 @@ def native_frames(path: str | PathLike, first: int, last: int) -> Iterator[np.nd
         if proc.wait() != 0:
             raise media.MediaError(f"ffmpeg decode failed for {path} (exit {proc.returncode})")
     finally:
-        proc.stdout.close()
+        # Kill a decoder abandoned early before closing its pipe: SIGTERM would make it flush
+        # into the closed pipe and print broken-pipe errors. Its output is not needed.
         if proc.poll() is None:
-            proc.terminate()
+            proc.kill()
+        proc.stdout.close()
         proc.wait()
 
 
@@ -82,7 +84,9 @@ class FilmSource:
     """Zero-based unique B frames in the reference's prescaled render space."""
 
     def __init__(self, path: str | PathLike, geom: SourceGeometry,
-                 res: tuple[int, int], need_j: int):
+                 res: tuple[int, int], need_j: int, min_unique: int = 0):
+        """Scan ``geom.pulldown_scan`` native frames from the key frame, continuing (up to
+        ``geom.film_last_frame``) only while unique index ``max(need_j, min_unique)`` is unseen."""
         ow, oh = res
         r0, r1 = geom.film_rows
         c0, c1 = geom.film_cols_169
@@ -99,8 +103,20 @@ class FilmSource:
         self.frames: dict[int, np.ndarray] = {}
         prev = None
         first = geom.film_key_frame
-        scan = side_frames("B", path, first, first + geom.pulldown_scan - 1)
-        for i, frame in enumerate(scan, first):
+        target = max(need_j, min_unique)
+        end = first + geom.pulldown_scan - 1
+
+        def native():
+            yield from enumerate(side_frames("B", path, first, end), first)
+            # Only long edits get here: decode on, one frame at a time, until the target is seen.
+            if len(self.uniq) <= target and end < geom.film_last_frame:
+                yield from enumerate(side_frames("B", path, end + 1, geom.film_last_frame), end + 1)
+
+        scan = native()
+        for i, frame in scan:
+            if i > end and len(self.uniq) > target:
+                scan.close()
+                break
             gray = cv2.resize(cv2.cvtColor(frame[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY),
                               (260, 146), interpolation=cv2.INTER_AREA).astype(np.float32)
             if not geom.pulldown or prev is None or np.abs(gray - prev).mean() > geom.pulldown_thresh:
