@@ -7,7 +7,7 @@ import subprocess
 import cv2
 import numpy as np
 
-from ..media import MediaError, probe
+from ..media import MediaError
 from . import analysis, keyframes, keyselect, sources
 from .assemble import FilmMeasurements, assemble, encoder
 from .config import PersonEdit
@@ -62,7 +62,8 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
                      f"blur {score['blur']:.6f}, boundary {score['boundary']:.6f})")
     for warning in meta.get("warnings", []):
         lines.append(f"- **Warning** {warning}")
-    lines += ["", "## Transition", ""]
+    lines += ["", "## Detected sources", "", "```json",
+              json.dumps(geom.to_dict(), indent=2), "```", "", "## Transition", ""]
     lines.append(f"- Duration = {edit.n / geom.user_fps:.6f} s ({edit.n} frames)")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
@@ -79,7 +80,7 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
 
 def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 fixtures_align_pts=None, fixtures_seg_dir=None) -> int:
-    geom = keyframes.SourceGeometry()
+    geom = keyframes.SourceGeometry.detect(video_a, video_b, edit.res)
     edit = edit.at_fps(geom.user_fps)
     scores = []
     if (fixtures_align_pts is None) != (fixtures_seg_dir is None):
@@ -110,7 +111,7 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 cv2.putText(sheet, f"t = {t:.2f}   frame {index}", (x + 12, y + height + 23),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 1, cv2.LINE_AA)
 
-    film_fps = probe(video_b).fps
+    film_fps = geom.film_fps_native  # detected native B rate; the continuation samples it at A's rate
     with encoder(out / "morph.mp4", edit.res, geom.user_fps) as write:
         meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample,
                                              film_fps=film_fps)

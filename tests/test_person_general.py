@@ -199,10 +199,10 @@ def test_flipped_pose_uses_mirrored_native_crop(monkeypatch):
 def test_ends_flip_report_and_movie(monkeypatch, tmp_path, capsys):
     geom = SourceGeometry(design_w=96, design_h=60, user_fps=25, user_key_frame=6,
                           film_key_frame=4, film_last_frame=9, film_rows=(0, 60),
-                          film_cols_169=(4, 100), film_cols_src=(0, 108))
+                          film_cols_169=(4, 100), film_cols_src=(0, 108), film_fps_native=50)
     keys = KeyAnalysis(_side(36, 30, 12, 15), _side(52, 26, 36, -18))
-    monkeypatch.setattr(pipeline.keyframes, "SourceGeometry", lambda: geom)
-    monkeypatch.setattr(pipeline, "probe", lambda _: SimpleNamespace(fps=50))
+    # Source detection is covered by test_person_detect.py; stub it with the synthetic geometry.
+    monkeypatch.setattr(pipeline.keyframes.SourceGeometry, "detect", lambda *args: geom)
     monkeypatch.setattr(keyselect, "select_keyframes", lambda *args, **kw: pytest.fail("unexpected search"))
     monkeypatch.setattr(render, "CameraTrack", lambda *args: SimpleNamespace(
         at=lambda _: np.eye(2, 3), diagnostics=[]))
