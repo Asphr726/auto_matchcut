@@ -1,21 +1,53 @@
 """Run the person cut and save its key-frame analysis and edit diagnostics."""
 import json
 from pathlib import Path
+import subprocess
 
 import cv2
 import numpy as np
 
+from ..media import MediaError
 from . import analysis, keyframes, sources
-from .assemble import FPS, assemble, encoder
+from .assemble import FPS, FilmMeasurements, assemble, encoder
 from .config import PersonEdit
 
 SAMPLES = (0, 0.2, 0.35, 0.45, 0.55, 0.7, 0.85, 1.0)
 
 
-def _report(meta, edit, keys, source, count):
+def _stream_facts(path, count):
+    """Read container metadata only. The bundled FFmpeg may lack a system ffprobe."""
+    try:
+        data = subprocess.check_output([
+            "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,nb_frames,duration",
+            "-of", "json", str(path),
+        ])
+    except FileNotFoundError:
+        return f"{count} frames, {count / FPS:.6f} s at {FPS} fps, no audio stream (encoder settings)"
+    except subprocess.CalledProcessError as exc:
+        raise MediaError(f"ffprobe failed for {path}") from exc
+    streams = json.loads(data)["streams"]
+    if len(streams) != 1 or streams[0]["codec_type"] != "video" or int(streams[0]["nb_frames"]) != count:
+        raise MediaError(f"expected one video stream with {count} frames in {path}")
+    return f"{count} frames, {streams[0]['duration']} s at {FPS} fps, no audio stream (ffprobe)"
+
+
+def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geom):
+    motion = measurements.motion
+    last = "identical" if np.isinf(measurements.last_psnr) else f"{measurements.last_psnr:.6f} dB"
     lines = [
         "# Person film", "",
-        f"morph.mp4: {count} frames, {count / FPS:.4f} s at {FPS} fps, no audio stream.",
+        f"morph.mp4: {facts}.",
+        "", "## Acceptance (before encoding)", "",
+        f"- Transition frame 0 vs A frame {meta['user_first_in_transition']} mean absolute difference "
+        f"(MAD) = {measurements.first_mad:.6f}",
+        f"- Last output frame vs B native frame {geom.film_last_frame} crop PSNR = {last}",
+        f"- Transition grey MAD peak = {motion.peak:.6f} at output frame {motion.index} "
+        "(zero-based, compared with the next frame)",
+        f"- Source-part median = {motion.median:.6f}",
+        f"- Peak/median ratio = {motion.ratio:.6f}",
+        f"- Spike frames = {motion.spikes}",
+        "", "Reference-film PSNR is measured by `tests/test_person_film.py` against "
+        "`reference/target/reference_global_bg.mp4`.",
         "", f"Analysis: {source}", "",
     ]
     for side, data in (("A", keys.u), ("B", keys.m)):
@@ -66,9 +98,11 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 1, cv2.LINE_AA)
 
     with encoder(out / "morph.mp4", edit.res) as write:
-        meta, count = assemble(video_a, video_b, keys, edit, geom, write, sample)
+        meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample)
+    facts = _stream_facts(out / "morph.mp4", count)
     if not cv2.imwrite(str(out / "contact_sheet.png"), sheet):
         raise OSError(f"could not write {out / 'contact_sheet.png'}")
     (out / "transition_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    (out / "report.md").write_text(_report(meta, edit, keys, source, count), encoding="utf-8")
+    report = _report(meta, edit, keys, source, facts, measurements, geom)
+    (out / "report.md").write_text(report, encoding="utf-8")
     return count

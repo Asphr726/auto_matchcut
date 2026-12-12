@@ -43,11 +43,15 @@ def test_assembly_order_and_native_crop(monkeypatch):
     monkeypatch.setattr(sources, "native_frames", native)
     monkeypatch.setattr(render, "render_transition", transition)
     frames, indices = [], []
-    _, count = assemble.assemble("A", "B", None, edit, geom, frames.append, lambda i, _: indices.append(i))
+    _, count, measurements = assemble.assemble("A", "B", None, edit, geom, frames.append,
+                                               lambda i, _: indices.append(i))
     assert indices == [0, 1]
     assert count == len(frames) == 8
     for frame, value in zip(frames, [1, 2, 3, 10, 11, 24, 26, 28]):
         assert frame.shape == (4, 6, 3) and np.all(frame == value)
+    assert measurements.first_mad == 6
+    assert np.isinf(measurements.last_psnr)
+    assert measurements.motion == assemble.MotionStats(13, 4, 1.5, 13 / 1.5, [2, 4])
 
 
 def test_cli_media_error(tmp_path, capsys):
@@ -65,15 +69,31 @@ def _mad(a, b):
     return cv2.norm(a, b, cv2.NORM_L1) / a.size
 
 
-def _curve(diffs):
-    # d[i] joins frames i and i+1; include both joins around frames 225..284.
-    d = np.asarray(diffs)
-    peak = 224 + np.argmax(d[224:285])
-    median = np.median(np.r_[d[:224], d[285:]])
-    spikes = [i for i in range(224, 285) if d[i] > 2 * max(d[i - 1], d[i + 1]) + 0.5]
-    summary = (f"max={d[peak]:.6f} at {peak}, source median={median:.6f}, "
-               f"ratio={d[peak] / median:.6f}, spikes={spikes}")
-    return d[peak] <= 1.5 * median, not spikes, summary
+def _check_motion(output, reference):
+    comparison = f"output {output}, reference {reference}"
+    print(comparison)
+    if reference.peak <= 1.5 * reference.median:
+        assert output.peak <= 1.5 * output.median, comparison
+    else:
+        # Allow at most 5% over the reference in both absolute and normalized motion.
+        warnings.warn(f"Reference fails peak <= 1.5x source median: {comparison}")
+        assert output.peak <= 1.05 * reference.peak, comparison
+        assert output.ratio <= 1.05 * reference.ratio, comparison
+    if reference.spikes:
+        warnings.warn(f"Reference fails no spikes: {comparison}")
+    # An empty reference set enforces the original no-spikes criterion.
+    assert set(output.spikes) <= set(reference.spikes), comparison
+
+
+@pytest.mark.parametrize("output", [
+    assemble.MotionStats(10.6, 2, 2.0, 5.3, [2]),  # only the absolute peak regresses
+    assemble.MotionStats(10, 2, 0.8, 12.5, [2]),   # only the ratio regresses
+    assemble.MotionStats(10, 3, 1, 10, [3]),       # same spike count, different frame
+])
+def test_reference_motion_limits(output):
+    reference = assemble.MotionStats(10, 2, 1, 10, [2])
+    with pytest.warns(UserWarning, match="Reference fails"), pytest.raises(AssertionError):
+        _check_motion(output, reference)
 
 
 def test_fixtures_film(tmp_path):
@@ -103,6 +123,12 @@ def test_fixtures_film(tmp_path):
     report = (tmp_path / "report.md").read_text()
     for name in ("s =", "c =", "Rint =", "film_next = 27", "Camera track", "inliers", str(ALIGN), str(SEG)):
         assert name in report
+    for field in ("443 frames", stream["duration"], "no audio stream", "before encoding",
+                  "Transition frame 0 vs A frame 226", "B native frame 341 crop PSNR = identical",
+                  "Transition grey MAD peak =", "at output frame", "Source-part median =",
+                  "Peak/median ratio =", "Spike frames =", "tests/test_person_film.py",
+                  "reference/target/reference_global_bg.mp4"):
+        assert field in report
     assert cv2.imread(str(tmp_path / "contact_sheet.png")) is not None
     assert json.loads((tmp_path / "transition_meta.json").read_text())["user_last"] == 225
     keyframes.load_fixtures(tmp_path / "analysis/align_pts.json", tmp_path / "seg")
@@ -127,19 +153,12 @@ def test_fixtures_film(tmp_path):
           f"film min/mean PSNR={min(scores):.6f}/{np.mean(scores):.6f}")
     errors = f"A226 MAD: encoded={encoded:.6f}, raw={unencoded:.6f}, encoding loss={loss:.6f}"
     print(errors)
+    assert f"(MAD) = {unencoded:.6f}" in report
     assert unencoded < 0.5, errors
     if encoded >= 0.5:
         warnings.warn(f"Encoded MAD misses <0.5; {errors}")
     assert last >= 40 and np.mean(scores) >= 38
-    output = _curve(diffs)
-    reference = _curve(ref_diffs)
-    comparison = f"output {output[2]}; reference {reference[2]}"
-    print(comparison)
-    for k, criterion in enumerate(("peak <= 1.5x source median", "no spikes")):
-        if reference[k]:
-            assert output[k], comparison
-        else:
-            warnings.warn(f"Reference fails {criterion}: {comparison}")
+    _check_motion(assemble.motion_stats(diffs, 225, 60), assemble.motion_stats(ref_diffs, 225, 60))
 
 
 def _rays(keys):

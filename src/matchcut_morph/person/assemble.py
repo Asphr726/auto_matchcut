@@ -1,6 +1,7 @@
 """Stream the three parts of the silent person film into one H.264 encoder."""
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -15,6 +16,34 @@ from .flowinterp import timeline
 from .keyframes import KeyAnalysis, SourceGeometry
 
 FPS = 30
+
+
+@dataclass(frozen=True)
+class MotionStats:
+    peak: float
+    index: int
+    median: float
+    ratio: float
+    spikes: list[int]
+
+
+def motion_stats(diffs: list[float], user_last: int, n: int) -> MotionStats:
+    """d[i] compares zero-based output frames i and i+1. Include both transition joins."""
+    start, stop = user_last - 1, user_last + n
+    index = start + int(np.argmax(diffs[start:stop]))
+    peak = diffs[index]
+    median = float(np.median(diffs[:start] + diffs[stop:]))
+    ratio = peak / median if median else (float("inf") if peak else 0.0)
+    spikes = [i for i in range(max(1, start), min(stop, len(diffs) - 1))
+              if diffs[i] > 2 * max(diffs[i - 1], diffs[i + 1]) + 0.5]
+    return MotionStats(peak, index, median, ratio, spikes)
+
+
+@dataclass(frozen=True)
+class FilmMeasurements:
+    first_mad: float
+    last_psnr: float
+    motion: MotionStats
 
 
 @contextmanager
@@ -47,27 +76,51 @@ def encoder(path: Path, res: tuple[int, int]):
 
 
 def assemble(video_a, video_b, analysis: KeyAnalysis, edit: PersonEdit, geom: SourceGeometry,
-             write: Callable[[np.ndarray], None], on_transition: Callable[[int, np.ndarray], None]) -> tuple[dict, int]:
+             write: Callable[[np.ndarray], None],
+             on_transition: Callable[[int, np.ndarray], None]) -> tuple[dict, int, FilmMeasurements]:
     """Start A using the same timeline as the renderer; B's cut depends on its pulldown scan."""
+    previous = None
+    diffs = []
+
+    def emit(frame):
+        nonlocal previous
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if previous is not None:
+            diffs.append(cv2.norm(previous, gray, cv2.NORM_L1) / gray.size)
+        previous = gray
+        write(frame)
+
+    # Extend the existing decode by one frame for the transition entry comparison.
     user_last = timeline(edit, geom).user_last
-    for frame in sources.side_frames("A", video_a, 1, user_last):
-        write(cv2.resize(frame, edit.res, interpolation=cv2.INTER_LANCZOS4))
+    for i, frame in enumerate(sources.side_frames("A", video_a, 1, user_last + 1), 1):
+        resized = cv2.resize(frame, edit.res, interpolation=cv2.INTER_LANCZOS4)
+        if i <= user_last:
+            emit(resized)
+        else:
+            first_reference = resized
 
     count = 0
+    first_mad = None
 
     def transition(frame):
-        nonlocal count
-        write(frame)
+        nonlocal count, first_mad
+        if count == 0:
+            first_mad = cv2.norm(frame, first_reference, cv2.NORM_L1) / frame.size
+        emit(frame)
         on_transition(count, frame)
         count += 1
 
     meta = render.render_transition(video_a, video_b, analysis, edit, geom=geom, on_frame=transition)
-    if count != edit.n or meta["user_last"] != user_last:
+    if count != edit.n or meta["user_last"] != user_last or first_mad is None:
         raise ValueError("rendered transition does not match the edit timeline")
     count += user_last
     rows, cols = slice(*geom.film_rows), slice(*geom.film_cols_169)
     for offset, frame in enumerate(sources.side_frames("B", video_b, meta["film_next"], geom.film_last_frame)):
         if offset % 2 == 0:
-            write(cv2.resize(frame[rows, cols], edit.res, interpolation=cv2.INTER_AREA))
+            last_output = cv2.resize(frame[rows, cols], edit.res, interpolation=cv2.INTER_AREA)
+            emit(last_output)
             count += 1
-    return meta, count
+    # With a different film_next parity, the final native frame can be skipped.
+    last_reference = cv2.resize(frame[rows, cols], edit.res, interpolation=cv2.INTER_AREA)
+    last_psnr = float("inf") if np.array_equal(last_output, last_reference) else cv2.PSNR(last_output, last_reference)
+    return meta, count, FilmMeasurements(first_mad, last_psnr, motion_stats(diffs, user_last, edit.n))
