@@ -1,5 +1,6 @@
 """Person pipeline checks that do not require rendering a full transition."""
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -12,7 +13,7 @@ from matchcut_morph.person.flowinterp import ramp, timeline
 from matchcut_morph.person.geometry import Geometry, apply, ray_pts
 from matchcut_morph.person.keyframes import SourceGeometry, load_fixtures
 from matchcut_morph.person.render import render_transition
-from matchcut_morph.person.weights import validity
+from matchcut_morph.person.weights import background_defocus, blur_background, validity
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,12 +26,66 @@ def analysis():
 
 
 def test_edit_json_round_trip():
-    for edit in (PersonEdit(), PersonEdit.front()):
+    for edit in (PersonEdit(), PersonEdit.front(), PersonEdit.global_preset()):
         assert PersonEdit.from_dict(json.loads(json.dumps(edit.to_dict()))) == edit
     with pytest.raises(ValueError, match="head_growth"):
         PersonEdit.from_dict({"head_growth": 0.01})
     with pytest.raises(ValueError, match="bg_mode"):
         PersonEdit.from_dict({"bg_mode": "unknown"})
+
+
+@pytest.mark.parametrize("intervals", [
+    {"bg_blur_in": (0.2, 0.32)},
+    {"bg_blur_out": (0.46, 0.6)},
+])
+def test_defocus_intervals_require_pair(intervals):
+    with pytest.raises(ValueError, match="bg_blur_in and bg_blur_out must both"):
+        PersonEdit(**intervals)
+
+
+def test_front_rejects_ignored_defocus_intervals():
+    with pytest.raises(ValueError, match="require bg_mode='global'"):
+        PersonEdit(bg_mode="front", bg=None, bg_blur=0,
+                   bg_blur_in=(0.2, 0.32), bg_blur_out=(0.46, 0.6))
+
+
+def test_held_defocus_profile():
+    edit = PersonEdit.global_preset()
+    for t in (0, 0.1, 0.2, 0.6, 0.8, 1):
+        assert background_defocus(t, edit) == 0
+    for t in (0.32, 0.39, 0.46):
+        assert background_defocus(t, edit) == 1
+    assert background_defocus(0.26, edit) == pytest.approx(0.5)
+    assert background_defocus(0.53, edit) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("bg", [(0.48, 0.78), (0.30, 0.48)])
+def test_unset_defocus_matches_reference_formula(bg):
+    edit = PersonEdit(bg=bg)
+    b0, b1 = bg
+    pad, mid = 0.12 * (b1 - b0), (b0 + b1) / 2
+    for t in np.linspace(0, 1, 101):
+        expected = ramp(t, (b0 - pad, mid)) * (1 - ramp(t, (mid, b1 + pad)))
+        assert background_defocus(t, edit) == expected
+
+
+def test_held_defocus_blurs_both_backgrounds_and_preserves_person():
+    edit = replace(PersonEdit.global_preset(), res=(32, 20), bg_blur=3)
+    rng = np.random.default_rng(42)
+    layers = [rng.uniform(0, 255, (20, 32, 3)).astype(np.float32) for _ in range(2)]
+    person = np.zeros((20, 32), np.float32)
+    person[:, 8:24] = 1
+    person[:, 4:8] = 0.5
+    mask = (1 - np.clip(1.3 * person, 0, 1))[..., None]
+    for t, amount in ((0.26, 0.5), (0.39, 1), (0.53, 0.5)):
+        result = blur_background(*layers, person, t, edit)
+        for layer, actual in zip(layers, result):
+            expected = layer * (1 - mask) + cv2.GaussianBlur(layer, (0, 0), 3 * amount) * mask
+            np.testing.assert_allclose(actual, expected, atol=1e-4)
+            np.testing.assert_array_equal(actual[:, 8:24], layer[:, 8:24])
+    for t in (0, 0.205, 0.595, 1):
+        result = blur_background(*layers, person, t, edit)
+        assert all(actual is layer for actual, layer in zip(result, layers))
 
 
 def test_speed_ramps():
@@ -111,6 +166,7 @@ def test_debug_export_and_callback(tmp_path, monkeypatch, analysis):
     meta = render_transition("a", "b", analysis, edit, tmp_path, geom, debug=2, on_frame=frames.append)
     assert meta == json.loads((tmp_path / "meta.json").read_text())
     assert meta["film_next"] == 6
+    assert meta["bg_defocus_profile"] == "triangular"
     assert len(frames) == 2
     for i, frame in enumerate(frames):
         assert np.array_equal(frame, cv2.imread(str(tmp_path / f"{i:04d}.png")))

@@ -63,13 +63,20 @@ class Weights:
         return wq, person
 
 
-def blur_background(iu, im, person, t, edit: PersonEdit):
-    if edit.bg_mode != "global" or edit.bg_blur <= 0:
-        return iu, im
+def background_defocus(t, edit: PersonEdit):
+    """Defocus envelope; unset intervals preserve the reference triangular profile."""
+    if edit.bg_blur_in is not None:
+        return ramp(t, edit.bg_blur_in) * (1 - ramp(t, edit.bg_blur_out))
     b0, b1 = edit.bg
     pad = 0.12 * (b1 - b0)
     mid = (b0 + b1) / 2
-    bt = ramp(t, (b0 - pad, mid)) * (1 - ramp(t, (mid, b1 + pad)))
+    return ramp(t, (b0 - pad, mid)) * (1 - ramp(t, (mid, b1 + pad)))
+
+
+def blur_background(iu, im, person, t, edit: PersonEdit):
+    if edit.bg_mode != "global" or edit.bg_blur <= 0:
+        return iu, im
+    bt = background_defocus(t, edit)
     if bt <= 0.01:
         return iu, im
     sigma = edit.bg_blur * bt

@@ -11,6 +11,8 @@ from matchcut_morph.person import pipeline
     (["--set", "n=wrong"], "n must be an integer"),
     (["--set", "cam=[1,0]"], "cam must be an increasing pair"),
     (["--set", "glasses_fade=[1,0]"], "glasses_fade must be an increasing pair"),
+    (["--set", "bg_blur_in=[1,0]"], "bg_blur_in must be an increasing pair"),
+    (["--set", "bg_blur_out=null"], "bg_blur_in"),
     (["--set", "bad"], "--set expects KEY=VALUE"),
 ])
 def test_person_cli_rejects_invalid_arguments(extra, message, capsys):
@@ -43,6 +45,16 @@ def test_glasses_fade_override(monkeypatch):
     assert seen[1].glasses_fade == (0.1, 0.4)
 
 
+def test_background_blur_interval_overrides(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "render_film", lambda *args, **kwargs: seen.append(args[3]))
+    args = ["-a", "a", "-b", "b", "-o", "out", "--preset", "person_global"]
+    assert main(args + ["--set", "bg_blur_in=null", "--set", "bg_blur_out=null"]) == 0
+    assert main(args + ["--set", "bg_blur_in=[0.1,0.2]", "--set", "bg_blur_out=[0.7,0.8]"]) == 0
+    assert seen[0].bg_blur_in is None and seen[0].bg_blur_out is None
+    assert seen[1].bg_blur_in == (0.1, 0.2) and seen[1].bg_blur_out == (0.7, 0.8)
+
+
 @pytest.mark.parametrize("flag", ["--pipeline", "--mute", "--sam2", "--face", "--mask-a", "--variants"])
 def test_removed_options_rejected(flag):
     with pytest.raises(SystemExit) as exc:
@@ -53,11 +65,12 @@ def test_removed_options_rejected(flag):
 def test_person_cli_routes_and_front_defaults(monkeypatch):
     seen = []
     monkeypatch.setattr(pipeline, "render_film", lambda *args, **kwargs: (seen.append((args, kwargs)) or 443))
-    assert main(["-a", "a", "-b", "b", "-o", "out", "--set", "bg_mode=front",
+    assert main(["-a", "a", "-b", "b", "-o", "out", "--preset", "person_global", "--set", "bg_mode=front",
                  "--set", "fixtures_align_pts=points.json", "--set", "fixtures_seg_dir=seg"]) == 0
     args, kwargs = seen[0]
     assert args[:3] == ("a", "b", "out")
     assert args[3].bg_mode == "front" and args[3].bg is None and args[3].bg_blur == 0
+    assert args[3].bg_blur_in is None and args[3].bg_blur_out is None
     assert kwargs == {"fixtures_align_pts": "points.json", "fixtures_seg_dir": "seg"}
 
 

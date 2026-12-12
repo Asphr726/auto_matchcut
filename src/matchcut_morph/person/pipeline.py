@@ -69,6 +69,7 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
     lines += ["", "## Detected sources", "", "```json",
               json.dumps(geom.to_dict(), indent=2), "```", "", "## Transition", ""]
     lines.append(f"- Duration = {edit.n / geom.user_fps:.6f} s ({edit.n} frames)")
+    lines.append(f"- Background defocus profile = {meta['bg_defocus_profile']}")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
     lines += [f"- Tf_end*{geom.film_fps_unique:g} = {meta['Tf'][-1] * geom.film_fps_unique:.6f}",
