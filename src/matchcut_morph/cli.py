@@ -16,9 +16,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-o", "--output-dir",
                     help="output folder (morph.mp4, report.md, contact_sheet.png, analysis/, seg/)")
     presets = ("person_global", "person_front")
-    ap.add_argument("-p", dest="preset", choices=presets, default="person_global",
+    ap.add_argument("-p", "--preset", choices=presets, default="person_global",
                     help="person preset before --set overrides (default: person_global)")
-    ap.add_argument("--preset", choices=presets, help=argparse.SUPPRESS)
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="PersonEdit parameter, e.g. bg_mode=front; pair fixtures_align_pts "
                          "with fixtures_seg_dir to skip analysis (repeatable)")

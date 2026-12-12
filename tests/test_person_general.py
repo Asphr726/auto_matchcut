@@ -33,12 +33,18 @@ def test_boundary_prior_and_better_interior_match():
 
 def test_search_uses_native_frame_numbers_and_skips_missing_faces(monkeypatch):
     geom = SourceGeometry(user_key_frame=40, user_fps=12, film_key_frame=3,
-                          film_rows=(0, 8), film_cols_169=(1, 9), design_w=8, design_h=8)
+                          film_rows=(0, 8), film_cols_169=(1, 9), film_cols_src=(0, 10),
+                          design_w=8, design_h=8)
     frames = np.zeros((8, 12, 3), np.uint8)
     frames[:, 1] = 255
     monkeypatch.setattr(media, "probe", lambda _: SimpleNamespace(fps=12))
-    monkeypatch.setattr(sources, "side_frames", lambda side, path, first, last:
-                        (frames for _ in range(first, last + 1)))
+
+    def native(side, path, first, last):
+        for i in range(first, last + 1):
+            frames[:, 2:] = i
+            yield frames
+
+    monkeypatch.setattr(sources, "side_frames", native)
 
     def face(image, side, frame):
         if side == "B":
@@ -55,6 +61,48 @@ def test_search_uses_native_frame_numbers_and_skips_missing_faces(monkeypatch):
     monkeypatch.setattr(analysis, "candidate_face", lambda *args: face(None, "A", 34))
     with pytest.raises(analysis.AnalysisError, match="Side A, frame 40.*no face"):
         keyselect.select_keyframes("a", "b", geom)
+
+
+def test_selection_skips_infeasible_cuts_in_35_frame_movie(monkeypatch):
+    geom = SourceGeometry(user_key_frame=13, film_last_frame=35, film_rows=(0, 8),
+                          film_cols_169=(0, 12), film_cols_src=(0, 12))
+    edit = PersonEdit(res=(24, 16))
+    a = keyselect.Candidate(13, 0, 0, 10, 100, 0)
+    users = [a, replace(a, frame=10, yaw=14, trim=.1)]
+    films = [replace(a, frame=1, yaw=60), replace(a, frame=4, yaw=20, trim=.05),
+             replace(a, frame=13, trim=.2), replace(a, frame=34, trim=.55)]
+    monkeypatch.setattr(media, "probe", lambda _: SimpleNamespace(fps=60))
+
+    def candidates(side, path, geometry, *args):
+        if side == "A":
+            return [c for c in users if c.frame <= geometry.user_key_frame]
+        return [c for c in films if c.frame <= geometry.film_last_frame]
+
+    monkeypatch.setattr(keyselect, "_candidates", candidates)
+
+    def native(side, path, first, last):
+        assert side == "B" and last <= 35
+        for i in range(first, last + 1):
+            yield np.full((8, 12, 3), (i - 1) // 2, np.uint8)
+
+    monkeypatch.setattr(sources, "side_frames", native)
+    # B13 has 22 native frames left but only 11 unique advances. The ramp
+    # needs 12. A10 would leave no normal playback before its nine-frame ramp.
+    assert keyselect.rank_pairs(users, films)[0].b.frame == 13
+    selected, scores = keyselect.select_keyframes("a", "b", geom, edit)
+    assert (selected.user_key_frame, selected.film_key_frame) == (13, 4)
+    assert [(s.a.frame, s.b.frame) for s in scores] == [(13, 4), (13, 1)]
+    # A shorter edit can use the best visual match.
+    selected, _ = keyselect.select_keyframes("a", "b", geom, replace(edit, n=2))
+    assert selected.film_key_frame == 13
+
+    # With exactly 12 advances only the boundary works. One fewer must fail.
+    selected, _ = keyselect.select_keyframes("a", "b", replace(geom, film_last_frame=25), edit)
+    assert selected == replace(geom, film_last_frame=25)
+    with pytest.raises(analysis.AnalysisError, match="Side B, frame 1.*unique frames"):
+        keyselect.select_keyframes("a", "b", replace(geom, pulldown_scan=22), edit)
+    with pytest.raises(analysis.AnalysisError, match="Side A, frame 10.*slowdown"):
+        keyselect.select_keyframes("a", "b", replace(geom, user_key_frame=10), edit)
 
 
 def test_reference_pair_selection():

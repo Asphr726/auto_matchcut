@@ -89,7 +89,7 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
         source = f"fixtures ({fixtures_align_pts}, {fixtures_seg_dir})"
     else:
         if edit.key_frames == "auto":
-            geom, scores = keyselect.select_keyframes(video_a, video_b, geom, flip_b=edit.flip_b)
+            geom, scores = keyselect.select_keyframes(video_a, video_b, geom, edit)
         a, = sources.side_frames("A", video_a, geom.user_key_frame, geom.user_key_frame)
         b, = sources.side_frames("B", video_b, geom.film_key_frame, geom.film_key_frame)
         keys = analysis.analyze_keyframes(a, b, geom, flip_b=edit.flip_b)

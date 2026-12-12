@@ -23,8 +23,13 @@ class Timeline:
     user_last: int
     film_fps_unique: float
 
+    @property
+    def film_next_j(self):
+        """Zero-based unique frame at which the native movie resumes."""
+        return int(round(self.Tf[-1] * self.film_fps_unique + 0.8))
+
     def film_next(self, u_of_i):
-        target = int(round(self.Tf[-1] * self.film_fps_unique + 0.8))
+        target = self.film_next_j
         return min(i for i, unique in u_of_i.items() if unique == target)
 
 
