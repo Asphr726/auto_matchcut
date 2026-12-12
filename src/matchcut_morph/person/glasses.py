@@ -45,24 +45,53 @@ def glasses_mask(img, lmk, bbox, head):
 
 
 class GlassesFade:
-    """Cache one inpainted image as A advances and then freezes on its key frame."""
+    """Track the key-frame mask and cache the repair while A is frozen."""
 
     def __init__(self, key_frame, side, interval):
         self.interval = interval
-        mask, _ = glasses_mask(key_frame.astype(np.uint8), side.lmk106, side.bbox, side.head)
+        key = key_frame.astype(np.uint8)
+        mask, band = glasses_mask(key, side.lmk106, side.bbox, side.head)
         self.pixels = cv2.countNonZero(mask)
         self.mask = mask * 255
+        self.aligned_mask = self.mask
         self._tau = None
-        self._clean = None
+        if self.pixels:
+            # Give the eye band some context for registration without tracking the background.
+            x, y, w, h = cv2.boundingRect(band)
+            self._region = np.s_[max(0, y - 15):y + h + 15, max(0, x - 15):x + w + 15]
+            self._key_gray = cv2.cvtColor(key[self._region], cv2.COLOR_BGR2GRAY)
+
+    def _align(self, image):
+        gray = cv2.cvtColor(image[self._region], cv2.COLOR_BGR2GRAY)
+        if np.array_equal(gray, self._key_gray):
+            return self.mask
+        try:
+            _, transform = cv2.findTransformECC(
+                self._key_gray, gray, np.eye(2, 3, dtype=np.float32), cv2.MOTION_EUCLIDEAN,
+                (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-5),
+            )
+        except cv2.error:  # ECC did not converge.
+            return self.mask
+        # ECC maps key to current coordinates relative to the crop origin.
+        rows, cols = self._region
+        origin = np.array([cols.start, rows.start], np.float32)
+        transform[:, 2] += origin - transform[:, :2] @ origin
+        coverage = cv2.warpAffine(self.mask, transform, self.mask.shape[::-1], flags=cv2.INTER_LINEAR)
+        # Include quarter-covered pixels so subpixel motion doesn't break thin rims.
+        return cv2.threshold(coverage, 63, 255, cv2.THRESH_BINARY)[1]
 
     def apply(self, frame, tau, t):
         g = ramp(t, self.interval)
         if not self.pixels or g <= 1e-3:
             return frame
         if tau != self._tau:
-            clean = cv2.inpaint(np.uint8(frame + 0.5), self.mask, 4, cv2.INPAINT_TELEA)
-            self._clean = clean.astype(np.float32)
+            image = np.clip(frame + 0.5, 0, 255).astype(np.uint8)
+            self.aligned_mask = self._align(image)
+            clean = cv2.inpaint(image, self.aligned_mask, 4, cv2.INPAINT_TELEA)
+            self._indices = np.nonzero(self.aligned_mask)
+            self._clean = clean[self._indices].astype(np.float32)
             self._tau = tau
-        if g == 1:
-            return self._clean
-        return frame * (1 - g) + self._clean * g
+        # Keep the original float samples everywhere outside the repaired lines.
+        result = frame.copy()
+        result[self._indices] = frame[self._indices] * (1 - g) + self._clean * g
+        return result

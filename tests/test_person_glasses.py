@@ -1,4 +1,5 @@
 """Eyeglass detection and the improved global transition preset."""
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,7 +8,7 @@ import numpy as np
 import pytest
 
 from matchcut_morph.person.config import PersonEdit
-from matchcut_morph.person.flowinterp import ramp, timeline
+from matchcut_morph.person.flowinterp import FlowInterpolator, ramp, timeline
 from matchcut_morph.person.geometry import Geometry
 from matchcut_morph.person.glasses import GlassesFade, glasses_mask
 from matchcut_morph.person.keyframes import SourceGeometry, load_fixtures
@@ -65,6 +66,71 @@ def test_fade_reuses_inpaint_when_a_stops(keys, key_a):
         assert not np.array_equal(a, clean)
         fade.apply(a, tau=3, t=0.5)
         assert inpaint.call_count == 2
+
+
+def test_alignment_skips_key_frame_and_falls_back_on_failure(keys, key_a):
+    fade = GlassesFade(key_a, keys.u, (0.2, 0.4))
+    frame = key_a.astype(np.float32)
+    moving = np.roll(frame, 3, axis=1)
+    with patch.object(cv2, "findTransformECC", side_effect=cv2.error("no convergence")) as ecc:
+        fade.apply(frame, tau=1, t=0.4)
+        ecc.assert_not_called()
+        np.testing.assert_array_equal(fade.aligned_mask, fade.mask)
+        fade.apply(moving, tau=2, t=0.4)
+        ecc.assert_called_once()
+        np.testing.assert_array_equal(fade.aligned_mask, fade.mask)
+        fade.apply(moving, tau=2, t=0.5)
+        ecc.assert_called_once()
+
+
+@pytest.mark.parametrize("t", [0.3, 0.4])
+def test_fade_clips_inpaint_input_and_preserves_unmasked_pixels(keys, t):
+    frame = np.full((80, 100, 3), 180, np.float32)
+    mask = np.zeros(frame.shape[:2], np.uint8)
+    mask[39:42, 20:80] = 1
+    frame[mask > 0] = 0
+    with patch("matchcut_morph.person.glasses.glasses_mask", return_value=(mask, mask)):
+        fade = GlassesFade(frame, keys.u, (0.2, 0.4))
+    frame[0, 0] = [-20.25, 260.75, 128.25]
+    frame[0, 1] = [300.0, -10.0, 1.5]
+    with patch.object(cv2, "inpaint", wraps=cv2.inpaint) as inpaint:
+        result = fade.apply(frame, tau=1, t=t)
+    input_image = inpaint.call_args.args[0]
+    np.testing.assert_array_equal(input_image[0, 0], [0, 255, 128])
+    np.testing.assert_array_equal(input_image[0, 1], [255, 0, 2])
+    np.testing.assert_array_equal(result[mask == 0], frame[mask == 0])
+    assert np.any(result[mask > 0] != frame[mask > 0])
+
+
+def test_fade_tracks_moving_reference_face(keys, key_a):
+    geom = SourceGeometry()
+    edit = replace(PersonEdit.global_preset(), user_stop=0.8)
+    timing = timeline(edit, geom)
+    k = next(i for i, t in enumerate(timing.ts) if ramp(t, edit.glasses_fade) == 1)
+    tau, t = timing.tau[k], timing.ts[k]
+    first = int(np.floor(tau * geom.user_fps + 1))
+    paths = {i: WORK / f"frames/v/{i:04d}.png" for i in (first, first + 1)}
+    require(*paths.values())
+    user = {i: cv2.imread(str(path)).astype(np.float32) for i, path in paths.items()}
+    frame = FlowInterpolator(user, None, geom).user_at(tau)
+    fade = GlassesFade(key_a, keys.u, edit.glasses_fade)
+    aligned = fade.apply(frame, tau=tau, t=t)
+    unaligned = cv2.inpaint(np.clip(frame + 0.5, 0, 255).astype(np.uint8), fade.mask,
+                            4, cv2.INPAINT_TELEA)
+    _, band = glasses_mask(key_a, keys.u.lmk106, keys.u.bbox, keys.u.head)
+    band = band > 0
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+
+    def energy(image):
+        gray = cv2.cvtColor(np.clip(image + 0.5, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
+        blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+        return float(blackhat[band & (blackhat > 14)].sum())
+
+    aligned_energy, unaligned_energy = energy(aligned), energy(unaligned)
+    print(f"moving frame {k}, black-hat energy aligned={aligned_energy:.0f}, "
+          f"unaligned={unaligned_energy:.0f}, reduction={1 - aligned_energy / unaligned_energy:.1%}")
+    assert aligned_energy < 0.92 * unaligned_energy
+    np.testing.assert_array_equal(aligned[fade.aligned_mask == 0], frame[fade.aligned_mask == 0])
 
 
 def test_short_dark_components_do_not_trigger_glasses():
