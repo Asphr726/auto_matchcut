@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pre-a", type=float, help="keep only this many seconds of A before the morph (default: all of A)")
     s.add_argument("--post-b", type=float, help="keep only this many seconds of B after the morph (default: rest of B)")
     s.add_argument("--max-push-in", type=float, help="max zoom into A's end when B's subject is larger (default 1.25)")
-    s.add_argument("--face", action="store_true", help="also align eyes / nose / mouth (needs the 'face' extra)")
+    s.add_argument("--face", action="store_true", help="also align eyes / nose / mouth (MediaPipe is included in the base install)")
     s.add_argument("--sam2", action="store_true", help="propagate masks with SAM 2 (needs the 'sam2' extra)")
     s.add_argument("--mute", action="store_true", help="no soundtrack (default: A's sound crossfades into B's)")
     s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",

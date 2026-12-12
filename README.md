@@ -139,13 +139,13 @@ print(report["variants"]["morph"]["status"])
 
 ## 可选模型在哪台机器上跑
 
-`--face` 和 `--sam2` 默认在本机运行（需要先装对应的 extra）。如果要放到另一台机器上跑（例如 GPU 服务器），设置下面的环境变量，程序会通过 ssh/rsync 只传过去两张人脸小截图，或一小段压缩后的视频窗口加一张 mask：
+`--face` 和 `--sam2` 默认在本机运行（`--face` 的 MediaPipe 依赖已包含在基本安装中；`--sam2` 需安装 `sam2` extra）。如果要放到另一台机器上跑（例如 GPU 服务器），设置下面的环境变量，程序会通过 ssh/rsync 只传过去两张人脸小截图，或一小段压缩后的视频窗口加一张 mask：
 
 | 环境变量 | 含义 |
 |---|---|
 | `MATCHCUT_REMOTE_HOST` | ssh 主机名（`~/.ssh/config` 里的别名）；不设就在本机运行 |
 | `MATCHCUT_REMOTE_DIR` | 远程工作目录（默认 `~/matchcut_morph`） |
-| `MATCHCUT_REMOTE_PYTHON` | 远程装好 extra 的 Python（默认 `python3`） |
+| `MATCHCUT_REMOTE_PYTHON` | 远程装好基本依赖的 Python（`--sam2` 另需 `sam2` extra；默认 `python3`） |
 | `MATCHCUT_REMOTE_FACE_PYTHON` | 跑人脸检测用的 Python（默认同上；MediaPipe 可以单独装一个小环境） |
 | `MATCHCUT_REMOTE_ENV` | 远程命令额外的环境变量，如 `"CUDA_VISIBLE_DEVICES=0 HF_HOME=/data/hf"` |
 
