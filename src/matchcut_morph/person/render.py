@@ -1,7 +1,9 @@
 """Frame-exact person transition from key-frame analysis and two native clips."""
 from collections.abc import Callable
+from dataclasses import replace
 import json
 from pathlib import Path
+import sys
 
 import cv2
 import numpy as np
@@ -21,6 +23,22 @@ def _write(path: Path, image: np.ndarray):
         raise OSError(f"could not write {path}")
 
 
+def _warnings(analysis, geometry, flip_b):
+    warnings = list(geometry.warnings)
+    a, b = ((side.extra or {}).get("pose") for side in (analysis.u, analysis.m))
+    if a is not None and b is not None and a[1] * b[1] < 0:
+        warnings.append(f"Opposite face yaw (A {a[1]:.1f}°, B {b[1]:.1f}°). "
+                        f"Check orientation or try --set flip_b={str(not flip_b).lower()}.")
+    return warnings
+
+
+def _mirror_film(film, ow):
+    """Flip the padded source before tracking, flow interpolation and sampling."""
+    for j, frame in film.frames.items():
+        film.frames[j] = cv2.flip(frame, 1)
+    film.pad_o = film.width - ow - film.pad_o
+
+
 def render_transition(
     video_a, video_b, analysis: KeyAnalysis, edit: PersonEdit, frames_dir=None,
     geom=SourceGeometry(), debug=0, *, on_frame: Callable[[np.ndarray], None] | None = None,
@@ -34,16 +52,27 @@ def render_transition(
         directory.mkdir(parents=True, exist_ok=True)
     ow, _ = edit.res
     so = ow / geom.design_w
+    edit = edit.at_fps(geom.user_fps)
     timing = timeline(edit, geom)
     geometry = Geometry(analysis, edit, geom)
+    warnings = _warnings(analysis, geometry, edit.flip_b)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     user = UserSource(video_a, geom, timing.user_last + 1)
+    remaining = geom.film_last_frame - geom.film_key_frame + 1
+    if geom.pulldown_scan > remaining:
+        geom = replace(geom, pulldown_scan=remaining)
     film = FilmSource(video_b, geom, edit.res, timing.need_j)
+    if edit.flip_b:
+        _mirror_film(film, ow)
     flow = FlowInterpolator(user, film, geom)
     track = CameraTrack(film, analysis.m.person, edit.res, so, timing.need_j)
     st_u = color.stats(user[geom.user_key_frame])
     st_m = color.stats(film[0][:, film.pad_o:film.pad_o + ow])
     weights = Weights(analysis, edit, geom, film.margin)
     meta = {
+        "user_key_frame": geom.user_key_frame, "film_key_frame": geom.film_key_frame,
+        "fps": geom.user_fps, "flip_b": edit.flip_b, "warnings": warnings,
         "n": edit.n, "user_last": timing.user_last, "user_first_in_transition": timing.user_last + 1,
         "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
         "res": list(edit.res), "s": geometry.s, "c": geometry.c.tolist(), "Rint": timing.Rint,

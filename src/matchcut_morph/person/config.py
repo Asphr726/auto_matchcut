@@ -1,14 +1,14 @@
 """Parameters of the two reference person transitions."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 
 Interval = tuple[float, float]
 
 
 @dataclass(frozen=True)
 class PersonEdit:
-    n: int = 60
+    n: int | None = None
     user_stop: float = 0.28
     film_go: Interval = (0.55, 1.0)
     cam: Interval = (0.0, 0.58)
@@ -31,14 +31,24 @@ class PersonEdit:
     bg: Interval | None = (0.48, 0.78)
     bg_blur: float = 12
     res: tuple[int, int] = (1920, 1080)
+    key_frames: str = "auto"
+    flip_b: bool = False
 
     def __post_init__(self):
+        if self.key_frames not in ("auto", "ends"):
+            raise ValueError("key_frames must be 'auto' or 'ends'")
+        if not isinstance(self.flip_b, bool):
+            raise ValueError("flip_b must be true or false")
         if self.bg_mode not in ("front", "global"):
             raise ValueError("bg_mode must be 'front' or 'global'")
         if self.bg_mode == "global" and self.bg is None:
             raise ValueError("global mode requires a bg interval")
-        if self.n < 2 or min(self.user_stop, self.soft, self.valid_feather) <= 0:
+        if (self.n is not None and self.n < 2) or min(self.user_stop, self.soft, self.valid_feather) <= 0:
             raise ValueError("need n >= 2 and positive user_stop, soft and valid_feather")
+
+    def at_fps(self, fps: float) -> PersonEdit:
+        """Resolve the two-second default once A's frame rate is known."""
+        return replace(self, n=round(2.0 * fps)) if self.n is None else self
 
     @classmethod
     def front(cls) -> PersonEdit:

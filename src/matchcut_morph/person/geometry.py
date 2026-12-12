@@ -9,6 +9,8 @@ from scipy.interpolate import RBFInterpolator
 from .config import PersonEdit
 from .keyframes import KeyAnalysis, SourceGeometry
 
+RAY_ANGLES = (-175, -150, -125, -100, -78)
+
 
 def apply(matrix, points):
     return points @ matrix[:, :2].T + matrix[:, 2]
@@ -23,7 +25,7 @@ def comp(a, b):
     return np.hstack([a[:, :2] @ b[:, :2], (a[:, :2] @ b[:, 2] + a[:, 2])[:, None]])
 
 
-def ray_pts(mask, center, degrees=(-175, -150, -125, -100, -78)):
+def ray_pts(mask, center, degrees=RAY_ANGLES):
     """Last head pixel on each ray, allowing short gaps inside the silhouette."""
     height, width = mask.shape
     points = []
@@ -68,28 +70,56 @@ def _warp_mask(analysis, s1inv, size, radius):
     return cv2.GaussianBlur(cv2.dilate(mask, kernel), (0, 0), radius * 0.6)
 
 
+def _ray_angles(side):
+    """Rotate rays for pronounced head roll, retaining the reference angles otherwise."""
+    pose = (side.extra or {}).get("pose")
+    if pose is not None and len(pose) >= 3 and np.isfinite(pose[2]) and abs(pose[2]) > 20:
+        return np.asarray(RAY_ANGLES) + pose[2]
+    return RAY_ANGLES
+
+
 class Geometry:
     def __init__(self, analysis: KeyAnalysis, edit: PersonEdit, geom: SourceGeometry):
         u, m = analysis.u, analysis.m
         bu, bm = u.bbox, m.bbox
         cu = (bu[:2] + bu[2:]) / 2
         cm = (bm[:2] + bm[2:]) / 2
-        self.s = float(np.sqrt(((bm[2] - bm[0]) * (bm[3] - bm[1])) /
-                               ((bu[2] - bu[0]) * (bu[3] - bu[1]))))
-        self.c = (cm - self.s * cu) / (1 - self.s)
+        ratio = float(np.sqrt(((bm[2] - bm[0]) * (bm[3] - bm[1])) /
+                              ((bu[2] - bu[0]) * (bu[3] - bu[1]))))
+        if not np.isfinite(ratio) or ratio <= 0:
+            raise ValueError("face bounding boxes must have positive finite areas")
+        self.warnings = []
+        self.translation = abs(np.log(ratio)) < 0.02
+        self.s = 1.0 if self.translation else min(ratio, 2.5)
+        if ratio > 2.5:
+            self.warnings.append(f"Face scale ratio {ratio:.3f} exceeds 2.5. "
+                                 "Push-in capped at 2.5 with the remainder handled by TPS.")
+        self.pullout = self.s < 1
+        self.offset = cm - cu
+        self.c = cu.copy() if self.translation else (cm - self.s * cu) / (1 - self.s)
+        # Pull-outs use B coordinates as the common space. At the start A is
+        # sampled through the inverse alignment; at the end B is unscaled.
+        self.user_transform = self.Sfrac(0.0) if self.pullout else None
         self.S1 = self.Sfrac(1.0)
         s1inv = inv(self.S1)
-        ru, rm = ray_pts(u.head, cu), ray_pts(m.head, cm)
+        ru, rm = ray_pts(u.head, cu, _ray_angles(u)), ray_pts(m.head, cm, _ray_angles(m))
         pairs = [(p, q) for p, q in zip(ru, rm) if p is not None and q is not None]
         pu = np.array([p for p, _ in pairs]).reshape(-1, 2)
         pm = np.array([q for _, q in pairs]).reshape(-1, 2)
         self.CU = np.vstack([u.lmk106, u.shoulders, pu])
+        if self.pullout:
+            self.CU = apply(inv(self.user_transform), self.CU)
         self.CM = np.vstack([apply(s1inv, m.lmk106), apply(s1inv, m.shoulders), apply(s1inv, pm)])
         dw, dh = geom.design_w, geom.design_h
         self.ring = outer_ring(dw, dh)
         self.mask = None
         if edit.warp_mask > 0:
-            self.mask = _warp_mask(analysis, s1inv, (dw, dh), edit.warp_mask)
+            if self.pullout:
+                # Reuse the common-space mask builder with A and B exchanged.
+                self.mask = _warp_mask(KeyAnalysis(u=m, m=u), inv(self.user_transform),
+                                       (dw, dh), edit.warp_mask)
+            else:
+                self.mask = _warp_mask(analysis, s1inv, (dw, dh), edit.warp_mask)
         ow, oh = edit.res
         self.full = pix_design(ow, oh, dw)
         self.quarter = pix_design(ow // 4, oh // 4, dw)
@@ -98,7 +128,9 @@ class Geometry:
         self.grid = np.stack([gx.ravel(), gy.ravel()], 1).astype(np.float64)
 
     def Sfrac(self, e):
-        se = self.s ** e
+        if self.translation:
+            return np.array([[1., 0., e * self.offset[0]], [0., 1., e * self.offset[1]]])
+        se = self.s ** (e - 1 if self.pullout else e)
         x, y = self.c
         return np.array([[se, 0, x - se * x], [0, se, y - se * y]])
 
@@ -120,7 +152,8 @@ class Geometry:
                            borderMode=cv2.BORDER_CONSTANT, borderValue=0).reshape(-1, 1)
             du, dm = du * mq, dm * mq
         center = apply(total, points[:106].mean(0, keepdims=True))[0]
-        return FrameWarp(inverse, camera, self.S1, center, du, dm, self.grid_shape)
+        return FrameWarp(inverse, camera, self.S1, center, du, dm, self.grid_shape,
+                         self.user_transform)
 
 
 class SamplingMaps(NamedTuple):
@@ -141,6 +174,7 @@ class FrameWarp:
     du: np.ndarray
     dm: np.ndarray
     grid_shape: tuple[int, int]
+    user_transform: np.ndarray | None = None
 
     def maps(self, x, y) -> SamplingMaps:
         def resize(component):
@@ -151,6 +185,9 @@ class FrameWarp:
         qx = (a[0] * x + a[1] * y + a[2]).astype(np.float32)
         qy = (b[0] * x + b[1] * y + b[2]).astype(np.float32)
         ux, uy = qx + resize(self.du[:, 0]), qy + resize(self.du[:, 1])
+        if self.user_transform is not None:
+            ux = self.user_transform[0, 0] * ux + self.user_transform[0, 2]
+            uy = self.user_transform[1, 1] * uy + self.user_transform[1, 2]
         mx, my = qx + resize(self.dm[:, 0]), qy + resize(self.dm[:, 1])
         # Film masks live at p1; only the picture follows the track to pT.
         p1x = self.S1[0, 0] * mx + self.S1[0, 2]
