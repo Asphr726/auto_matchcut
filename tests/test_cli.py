@@ -1,34 +1,8 @@
-"""Command line on a synthetic pair."""
-import json
-
+"""Person transition command line."""
 import pytest
 
-from matchcut_morph import media
 from matchcut_morph.cli import main
 from matchcut_morph.person import pipeline
-
-from . import synthetic as S
-
-
-def test_cli_flags_config_and_errors(tmp_path):
-    cfg = S.write_pair(str(tmp_path / "in"), "cup", "moon", n_a=40, n_b=60, anchor_b=30, size=(320, 180),
-                       pair_id="cli")
-    out = tmp_path / "o"
-    assert main(["--pipeline", "object", "-a", cfg["video_a"], "--mask-a", cfg["mask_a"], "-b", cfg["video_b"], "--mask-b", cfg["mask_b"],
-                 "--time-b", str(cfg["anchor_time_b_s"]), "-o", str(out), "--background", "snap",
-                 "--set", "plate_window_s=0.5"]) == 0
-    rep = json.loads((out / "report.json").read_text())
-    assert rep["variants"]["morph"]["rendered_as"].endswith("snap")
-    assert media.probe_output(str(out / "morph.mp4"))["n_frames"] == 40 + 60 - 31     # all of A, rest of B
-    assert not (out / "full_dissolve.mp4").exists()                                     # extra versions on request
-
-    p = tmp_path / "pair.json"
-    p.write_text(json.dumps(cfg))
-    assert main(["--pipeline", "object", "--config", str(p), "--inspect"]) == 0
-    assert main(["--pipeline", "object", "--config", str(p), "--frame-b", "30", "--inspect"]) == 0
-    assert main(["--pipeline", "object", "--config", str(p), "-o", str(tmp_path / "x"), "--set", "bogus=1"]) == 2
-    assert main(["--pipeline", "object", "--config", str(p), "-o", str(tmp_path / "x"), "--variants", "nope"]) == 2
-    assert main(["--pipeline", "object", "-a", cfg["video_a"], "-b", cfg["video_b"], "-o", str(tmp_path / "x")]) == 2
 
 
 @pytest.mark.parametrize("extra, message", [
@@ -36,13 +10,31 @@ def test_cli_flags_config_and_errors(tmp_path):
     (["--set", "fixtures_align_pts=a.json"], "must be provided together"),
     (["--set", "n=wrong"], "n must be an integer"),
     (["--set", "cam=[1,0]"], "cam must be an increasing pair"),
-    (["--mask-a", "a.png"], "--mask-a is only available"),
-    (["--face"], "--face is only available"),
-    (["--variants", ""], "--variants is only available"),
+    (["--set", "bad"], "--set expects KEY=VALUE"),
 ])
 def test_person_cli_rejects_invalid_arguments(extra, message, capsys):
     assert main(["-a", "a.mp4", "-b", "b.mp4", "-o", "out", *extra]) == 2
     assert message in capsys.readouterr().err
+
+
+def test_help_excludes_removed_options_and_terms(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out.lower()
+    for term in ("--pipeline", "--mute", "--sam2", "--face", "--mask-", "--mask-seq-",
+                 "--frame-", "--time-", "--variants", "--preset", "--background", "--duration",
+                 "--pre-a", "--post-b", "--max-push-in", "--config", "--inspect",
+                 "audio", "mute", "sam2", "pipeline"):
+        assert term not in help_text
+    assert "--set" in help_text
+
+
+@pytest.mark.parametrize("flag", ["--pipeline", "--mute", "--sam2", "--face", "--mask-a", "--variants"])
+def test_removed_options_rejected(flag):
+    with pytest.raises(SystemExit) as exc:
+        main(["-a", "a", "-b", "b", "-o", "out", flag])
+    assert exc.value.code == 2
 
 
 def test_person_cli_routes_and_front_defaults(monkeypatch):
@@ -61,5 +53,5 @@ def test_person_analysis_error(monkeypatch, capsys):
         raise pipeline.analysis.AnalysisError("Side B, frame 1: no face detected")
 
     monkeypatch.setattr(pipeline, "render_film", fail)
-    assert main(["--pipeline", "person", "-a", "a", "-b", "b", "-o", "out"]) == 2
+    assert main(["-a", "a", "-b", "b", "-o", "out"]) == 2
     assert "Side B, frame 1: no face detected" in capsys.readouterr().err

@@ -1,30 +1,15 @@
-# Third-party components and borrowed ideas
+# Third-party components
 
-No code was copied from the works below; their *formulations* were re-implemented.
-Pretrained weights are used for inference only (no training), and only by the optional features.
+The person transition uses pretrained models for inference:
 
-## Optional pretrained models
+| Model | Use | Licence information |
+| --- | --- | --- |
+| [InsightFace buffalo_l](https://github.com/deepinsight/insightface/blob/master/python-package/docs/model_zoo.md) | Face detection and landmarks | InsightFace states that its pretrained models are for non-commercial research only; its library code is MIT licensed. |
+| [MediaPipe pose_landmarker_heavy](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker) | Shoulder landmarks | The installed MediaPipe package metadata states Apache 2.0 for the package; the licence for the downloaded model bundle is not determinable from that metadata. |
+| [MediaPipe selfie_multiclass](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) | Person and head segmentation | The installed MediaPipe package metadata states Apache 2.0 for the package; the licence for the downloaded model is not determinable from that metadata. |
 
-| Model | Source | License | Used for |
-|---|---|---|---|
-| MediaPipe Face Mesh | `mediapipe==0.10.14` (PyPI; the face-detection / face-landmark TFLite models ship inside the wheel) | Apache-2.0 | `--face`: eye / nose / mouth correspondences for people (`face_extract.py`) |
-| SAM 2.1 Hiera-B+ | `facebook/sam2.1-hiera-base-plus` (Hugging Face) + `sam2==1.1.0` (PyPI, facebookresearch/sam2) | Apache-2.0 | `--sam2`: propagating the given anchor mask through the morph window (`sam2_extract.py`) |
+Libraries include NumPy, SciPy, OpenCV, imageio-ffmpeg (which supplies a static FFmpeg binary with LGPL/GPL build terms), MediaPipe, InsightFace and ONNX Runtime. Each has its own licence and distribution terms.
 
-## Libraries
+The implementation uses thin-plate splines for landmark deformation, DIS optical flow for interpolation, and OpenCV inpainting in the retained overlay utilities.
 
-numpy, scipy, OpenCV (`opencv-python`), imageio-ffmpeg (static FFmpeg binary, LGPL/GPL FFmpeg
-build); optionally PyTorch / torchvision, huggingface_hub.
-
-## Borrowed ideas (cited, re-implemented)
-
-| Work | What we borrowed | Where |
-|---|---|---|
-| Liao, Lima, Nehab, Hoppe, Sander, *Semi-Automated Video Morphing*, CGF/EGSR 2014 | correspondences fixed once and propagated in time; both videos keep playing during the morph | `correspondence.py`, `tracking.py`, `timing.py` (their spatiotemporal optimisation is **not** reproduced) |
-| Beier & Neely, *Feature-Based Image Metamorphosis*, SIGGRAPH 1992 | warp both images to the intermediate geometry, then cross-dissolve | `foreground.py` |
-| CS180 (UC Berkeley) Project 3, face morphing: corresponding points, fixed triangulation, piecewise-affine inverse warping | the core warp (fixed structured / Delaunay mesh, triangle-ID rasterisation + one `cv2.remap`) | `mesh.py` |
-| Porter & Duff 1984 (premultiplied alpha compositing); Smith & Blinn 1996 (blue-screen matting) | `Q = I - (1-a)G_clean`, `Q + (1-m)G` in linear light | `compositor.py` |
-| Telea 2004 (OpenCV `INPAINT_TELEA`) | residual clean-plate holes and burned-in subtitles | `background.py`, `overlay.py` |
-| Lucas-Kanade / Bouguet pyramidal LK, Shi-Tomasi features, Kroeger et al. DIS flow (OpenCV) | within-clip landmark propagation with forward-backward checks | `tracking.py` |
-| Bookstein 1989, thin-plate splines | smooth per-step deformation carrying the landmarks | `tracking.py` |
-| PySceneDetect AdaptiveDetector | adaptive-ratio shot boundary rule | `shots.py` |
-| Grundmann et al. 2011 / Google AutoFlip | smooth camera path with a coverage constraint (heavily simplified) | `camera_path.py` |
+Algorithm references retained by the implementation: Bookstein (1989), thin-plate splines; Kroeger et al. (2016), DIS optical flow; Telea (2004), image inpainting (`overlay.py`).
