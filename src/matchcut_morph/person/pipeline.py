@@ -54,7 +54,8 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
         faces = (data.extra or {}).get("face_count")
         note = "; selected the largest face by bounding box" if faces and faces > 1 else ""
         lines.append(f"- Side {side}: face count = {faces if faces is not None else 'not recorded'}{note}")
-    lines += ["", "## Transition", ""]
+    lines += ["", "## Detected sources", "", "```json",
+              json.dumps(geom.to_dict(), indent=2), "```", "", "## Transition", ""]
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
     lines += [f"- Tf_end*24 = {meta['Tf'][-1] * 24:.6f}",
@@ -70,7 +71,7 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
 
 def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 fixtures_align_pts=None, fixtures_seg_dir=None) -> int:
-    geom = keyframes.SourceGeometry()
+    geom = keyframes.SourceGeometry.detect(video_a, video_b, edit.res)
     if (fixtures_align_pts is None) != (fixtures_seg_dir is None):
         raise ValueError("fixtures_align_pts and fixtures_seg_dir must be provided together")
     if fixtures_align_pts is not None:

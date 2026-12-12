@@ -7,7 +7,7 @@ fixtures (``reference/fixtures``); ``person.analysis`` produces the same structu
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import cv2
@@ -19,10 +19,7 @@ SIDES = ("u", "m")  # u = clip A (user, cut away from), m = clip B (movie, cut i
 
 @dataclass(frozen=True)
 class SourceGeometry:
-    """Clip-specific constants of the reference pair (video.mp4 -> movie.MOV).
-
-    TODO(M5): detect these per clip instead of hard-coding them.
-    """
+    """Source crops and cadence; defaults retain the frame-exact reference geometry."""
     design_w: int = 1280
     design_h: int = 720
     user_key_frame: int = 235          # 1-based frame of A used as key frame (A's last frame)
@@ -35,6 +32,31 @@ class SourceGeometry:
     film_last_frame: int = 341         # last native frame of B used in the cut
     pulldown_scan: int = 79            # native frames scanned for unique-frame detection
     pulldown_thresh: float = 0.3       # mean abs grey difference (260x146) that starts a new unique frame
+    user_rows: tuple[int, int] | None = None
+    user_cols_169: tuple[int, int] | None = None
+    user_fps_native: float = 30.0
+    film_fps_native: float = 60.0
+    pulldown: bool = True
+    film_uniq: tuple[int, ...] = ()
+    detection_notes: tuple[str, ...] = ()
+
+    @classmethod
+    def detect(cls, video_a, video_b, res=(1920, 1080)) -> SourceGeometry:
+        from .detect import detect_source_geometry
+        return detect_source_geometry(video_a, video_b, res)
+
+    def to_dict(self) -> dict:
+        """JSON-serializable source diagnostics, including measured and effective rates."""
+        return asdict(self)
+
+    def user_design(self, frame_bgr: np.ndarray) -> np.ndarray:
+        """Normalize A once; a clean design-size frame passes through without copying."""
+        rows = slice(*self.user_rows) if self.user_rows is not None else slice(None)
+        cols = slice(*self.user_cols_169) if self.user_cols_169 is not None else slice(None)
+        picture = frame_bgr[rows, cols]
+        if picture.shape[:2] == (self.design_h, self.design_w):
+            return picture
+        return cv2.resize(picture, (self.design_w, self.design_h), interpolation=cv2.INTER_AREA)
 
     def film_key_design(self, frame_bgr: np.ndarray) -> np.ndarray:
         """B's native frame -> its 16:9 area resized to design size (INTER_AREA), as used for analysis."""

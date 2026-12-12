@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 from os import PathLike
+from pathlib import Path
 from typing import Iterator
 
 import cv2
@@ -45,11 +46,20 @@ def native_frames(path: str | PathLike, first: int, last: int) -> Iterator[np.nd
 
 
 def side_frames(side: str, path: str | PathLike, first: int, last: int) -> Iterator[np.ndarray]:
-    """Preserve the clip and requested frame context even if probing fails."""
+    """A in design coordinates, B native; retain side/frame context on errors.
+
+    File-backed A streams share the cached crop from source inspection. Custom
+    in-memory decoders retain their existing frames. ``native_frames`` always
+    remains an unmodified native decoder for inspection and reference checks.
+    """
     index = first
     try:
+        user_geom = None
+        if side == "A" and Path(path).is_file():
+            from .detect import detect_user_geometry
+            user_geom = detect_user_geometry(path)
         for frame in native_frames(path, first, last):
-            yield frame
+            yield user_geom.user_design(frame) if user_geom is not None else frame
             index += 1
     except media.MediaError as exc:
         raise media.MediaError(f"Side {side}, frame {min(index, last)}: {exc}") from exc
@@ -93,7 +103,7 @@ class FilmSource:
         for i, frame in enumerate(scan, first):
             gray = cv2.resize(cv2.cvtColor(frame[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY),
                               (260, 146), interpolation=cv2.INTER_AREA).astype(np.float32)
-            if prev is None or np.abs(gray - prev).mean() > geom.pulldown_thresh:
+            if not geom.pulldown or prev is None or np.abs(gray - prev).mean() > geom.pulldown_thresh:
                 self.uniq.append(i)
                 j = len(self.uniq) - 1
                 if j <= need_j:
