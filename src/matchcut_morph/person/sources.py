@@ -1,0 +1,97 @@
+"""Native frame decoding and the reference pair's frame indexing."""
+from __future__ import annotations
+
+import subprocess
+from os import PathLike
+from typing import Iterator
+
+import cv2
+import numpy as np
+
+from .. import media
+from .keyframes import SourceGeometry
+
+
+def native_frames(path: str | PathLike, first: int, last: int) -> Iterator[np.ndarray]:
+    """Yield display-oriented BGR frames, indexed from one, endpoints inclusive.
+
+    Decoding starts at the beginning so that frame numbers are independent of
+    seek/keyframe behavior. FFmpeg's default autorotation is left enabled.
+    """
+    if first < 1 or last < first:
+        raise ValueError("expected 1 <= first <= last")
+    info = media.probe(path)
+    w, h = info.width, info.height
+    cmd = [media.ffmpeg_exe(), "-v", "error", "-nostdin", "-i", str(path),
+           "-map", "0:v:0", "-an", "-sn", "-frames:v", str(last),
+           "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    # Let ffmpeg report errors directly; an unread stderr pipe can block decoding.
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=w * h * 3 * 4)
+    frame_bytes = w * h * 3
+    try:
+        for index in range(1, last + 1):
+            data = proc.stdout.read(frame_bytes)
+            if len(data) != frame_bytes:
+                raise media.MediaError(f"could not decode frame {index} from {path}")
+            if index >= first:
+                yield np.frombuffer(data, np.uint8).reshape(h, w, 3)
+        if proc.wait() != 0:
+            raise media.MediaError(f"ffmpeg decode failed for {path} (exit {proc.returncode})")
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+
+
+class UserSource:
+    """One-based A frames, cached once as float32 for interpolation."""
+
+    def __init__(self, path: str | PathLike, geom: SourceGeometry, first: int):
+        self.frames = {
+            i: frame.astype(np.float32)
+            for i, frame in enumerate(native_frames(path, first, geom.user_key_frame), first)
+        }
+
+    def __getitem__(self, index: int) -> np.ndarray:
+        return self.frames[index]
+
+
+class FilmSource:
+    """Zero-based unique B frames in the reference's prescaled render space."""
+
+    def __init__(self, path: str | PathLike, geom: SourceGeometry,
+                 res: tuple[int, int], need_j: int):
+        ow, oh = res
+        r0, r1 = geom.film_rows
+        c0, c1 = geom.film_cols_169
+        s0, s1 = geom.film_cols_src
+        fsc = ow / (c1 - c0)
+        pad = (c0 - s0) * fsc
+        if abs(pad - round(pad)) >= 1e-6:
+            raise ValueError("film pad must be integral at this resolution")
+        self.pad_o = int(round(pad))
+        self.width = int(round((s1 - s0) * fsc))
+        self.margin = (c0 - s0) / ((c1 - c0) / geom.design_w)
+        self.uniq: list[int] = []
+        self.u_of_i: dict[int, int] = {}
+        self.frames: dict[int, np.ndarray] = {}
+        prev = None
+        first = geom.film_key_frame
+        scan = native_frames(path, first, first + geom.pulldown_scan - 1)
+        for i, frame in enumerate(scan, first):
+            gray = cv2.resize(cv2.cvtColor(frame[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY),
+                              (260, 146), interpolation=cv2.INTER_AREA).astype(np.float32)
+            if prev is None or np.abs(gray - prev).mean() > geom.pulldown_thresh:
+                self.uniq.append(i)
+                j = len(self.uniq) - 1
+                if j <= need_j:
+                    self.frames[j] = cv2.resize(frame[r0:r1, s0:s1], (self.width, oh),
+                                                interpolation=cv2.INTER_AREA).astype(np.float32)
+            self.u_of_i[i] = len(self.uniq) - 1
+            prev = gray
+        if need_j >= len(self.uniq):
+            raise ValueError("need more unique movie frames")
+
+    def __getitem__(self, index: int) -> np.ndarray:
+        return self.frames[index]

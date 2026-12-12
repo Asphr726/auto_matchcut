@@ -1,0 +1,84 @@
+"""Frame-exact person transition from key-frame analysis and two native clips."""
+from collections.abc import Callable
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import color
+from .camtrack import CameraTrack
+from .config import PersonEdit
+from .flowinterp import FlowInterpolator, ramp, timeline
+from .geometry import Geometry
+from .keyframes import KeyAnalysis, SourceGeometry
+from .sources import FilmSource, UserSource
+from .weights import Weights, blur_background
+
+
+def _write(path: Path, image: np.ndarray):
+    if not cv2.imwrite(str(path), image):
+        raise OSError(f"could not write {path}")
+
+
+def render_transition(
+    video_a, video_b, analysis: KeyAnalysis, edit: PersonEdit, frames_dir=None,
+    geom=SourceGeometry(), debug=0, *, on_frame: Callable[[np.ndarray], None] | None = None,
+) -> dict:
+    """Render in order, optionally writing PNGs and/or calling on_frame with each uint8 BGR image.
+
+    debug=1 writes quarter-size weights, debug=2 also writes the two graded layers.
+    """
+    directory = Path(frames_dir) if frames_dir is not None else None
+    if directory is not None:
+        directory.mkdir(parents=True, exist_ok=True)
+    ow, _ = edit.res
+    so = ow / geom.design_w
+    timing = timeline(edit, geom)
+    geometry = Geometry(analysis, edit, geom)
+    user = UserSource(video_a, geom, timing.user_last + 1)
+    film = FilmSource(video_b, geom, edit.res, timing.need_j)
+    flow = FlowInterpolator(user, film, geom)
+    track = CameraTrack(film, analysis.m.person, edit.res, so, timing.need_j)
+    st_u = color.stats(user[geom.user_key_frame])
+    st_m = color.stats(film[0][:, film.pad_o:film.pad_o + ow])
+    weights = Weights(analysis, edit, geom, film.margin)
+    meta = {
+        "n": edit.n, "user_last": timing.user_last, "user_first_in_transition": timing.user_last + 1,
+        "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
+        "res": list(edit.res), "s": geometry.s, "c": geometry.c.tolist(), "Rint": timing.Rint,
+        "camera_track": track.diagnostics, "lab": {"u": st_u.to_dict(), "m": st_m.to_dict()},
+    }
+    for k, t in enumerate(timing.ts):
+        e = ramp(t, edit.cam)
+        camera = track.at(timing.Tf[k] * geom.film_fps_unique)
+        warp = geometry.warp(camera, e, ramp(t, edit.mu))
+        maps = warp.maps(*geometry.full)
+        iu = cv2.remap(flow.user_at(timing.tau[k]), maps.ux, maps.uy, cv2.INTER_LANCZOS4,
+                       borderMode=cv2.BORDER_REFLECT_101)
+        iu = color.sharpen(iu, edit.sharpen, e, so, geometry.s)
+        im = cv2.remap(flow.film_at(timing.Tf[k]),
+                       ((maps.ptx + 0.5) * so - 0.5 + film.pad_o).astype(np.float32),
+                       ((maps.pty + 0.5) * so - 0.5).astype(np.float32),
+                       cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        iu = color.transfer(iu, st_u, st_m, edit.color_amt * ramp(t, edit.color_u))
+        im = color.transfer(im, st_m, st_u, edit.color_amt * (1 - ramp(t, edit.color_m)))
+
+        wq, person = weights.at(t, warp.maps(*geometry.quarter), warp.center)
+        wf = cv2.resize(wq, edit.res, interpolation=cv2.INTER_LINEAR)[..., None]
+        iu, im = blur_background(iu, im, person, t, edit)
+        out = iu * (1 - wf) + im * wf
+        frame = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+        if directory is not None:
+            _write(directory / f"{k:04d}.png", frame)
+            if debug:
+                _write(directory / f"w{k:04d}.png", (wq * 255).astype(np.uint8))
+            if debug > 1:
+                _write(directory / f"u{k:04d}.png", np.clip(iu, 0, 255).astype(np.uint8))
+                _write(directory / f"m{k:04d}.png", np.clip(im, 0, 255).astype(np.uint8))
+        if on_frame is not None:
+            on_frame(frame)
+
+    if directory is not None:
+        (directory / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return meta
