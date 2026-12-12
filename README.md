@@ -8,8 +8,11 @@ Python 3.11 or 3.12 is required. From the repository root:
 
 ```bash
 python -m venv .venv
+. .venv/bin/activate
 .venv/bin/python -m pip install -e '.[dev]'
 ```
+
+The examples below assume the environment is activated. Without activation, use `.venv/bin/matchcut-morph`.
 
 Automatic analysis downloads InsightFace `buffalo_l`, MediaPipe `pose_landmarker_heavy`, and `selfie_multiclass` models on first use. They are cached under `~/.cache/matchcut_morph`; set `MATCHCUT_MODEL_DIR` to choose another directory. See [THIRD_PARTY.md](THIRD_PARTY.md) for model licensing information.
 
@@ -23,7 +26,7 @@ Repeat `--set KEY=VALUE` to change person transition parameters. Values accept J
 
 ```bash
 matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
-  --set bg_mode=front --set 'reveal=[0.27,0.85]'
+  --set bg_mode=front
 ```
 
 Intervals below are fractions of transition progress, from 0 to 1. Defaults reproduce the global reference.
