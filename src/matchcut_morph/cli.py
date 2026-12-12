@@ -15,7 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-b", "--video-b", dest="video_b", help="second video (cut into)")
     ap.add_argument("-o", "--output-dir",
                     help="output folder (morph.mp4, report.md, contact_sheet.png, analysis/, seg/)")
-    presets = ("person_global", "person_front")
+    presets = ("person_global", "person_reference", "person_front")
     ap.add_argument("-p", "--preset", choices=presets, default="person_global",
                     help="person preset before --set overrides (default: person_global)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
@@ -45,8 +45,8 @@ def _person_edit(values, preset="person_global"):
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
                     any(type(v) is not int or v < 12 or v % 2 for v in value)):
                 raise ValueError("res must be a pair of even integers >= 12")
-        elif isinstance(defaults[key], tuple):
-            if key == "bg" and value is None:
+        elif isinstance(defaults[key], tuple) or key == "glasses_fade":
+            if key in ("bg", "glasses_fade") and value is None:
                 continue
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
                     any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
@@ -58,8 +58,12 @@ def _person_edit(values, preset="person_global"):
         elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"{key} must be a finite number")
     # Keep the legacy bg_mode switch equivalent to choosing the matching preset.
-    mode = values.get("bg_mode", "front" if preset == "person_front" else "global")
-    base = PersonEdit.front() if mode == "front" else PersonEdit()
+    presets = {"person_global": PersonEdit.global_preset,
+               "person_reference": PersonEdit, "person_front": PersonEdit.front}
+    base = presets[preset]()
+    mode = values.get("bg_mode", base.bg_mode)
+    if mode != base.bg_mode:
+        base = PersonEdit.front() if mode == "front" else PersonEdit.global_preset()
     return PersonEdit.from_dict({**base.to_dict(), **values})
 
 

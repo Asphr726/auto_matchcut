@@ -10,6 +10,7 @@ from matchcut_morph.person import pipeline
     (["--set", "fixtures_align_pts=a.json"], "must be provided together"),
     (["--set", "n=wrong"], "n must be an integer"),
     (["--set", "cam=[1,0]"], "cam must be an increasing pair"),
+    (["--set", "glasses_fade=[1,0]"], "glasses_fade must be an increasing pair"),
     (["--set", "bad"], "--set expects KEY=VALUE"),
 ])
 def test_person_cli_rejects_invalid_arguments(extra, message, capsys):
@@ -29,7 +30,17 @@ def test_help_excludes_removed_options_and_terms(capsys):
         assert term not in help_text
     assert "--set" in help_text
     assert "--preset" in help_text
-    assert "person_global" in help_text and "person_front" in help_text
+    assert all(preset in help_text for preset in ("person_global", "person_reference", "person_front"))
+
+
+def test_glasses_fade_override(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "render_film", lambda *args, **kwargs: seen.append(args[3]))
+    args = ["-a", "a", "-b", "b", "-o", "out"]
+    assert main(args + ["--set", "glasses_fade=null"]) == 0
+    assert main(args + ["--preset", "person_reference", "--set", "glasses_fade=[0.1,0.4]"]) == 0
+    assert seen[0].glasses_fade is None
+    assert seen[1].glasses_fade == (0.1, 0.4)
 
 
 @pytest.mark.parametrize("flag", ["--pipeline", "--mute", "--sam2", "--face", "--mask-a", "--variants"])

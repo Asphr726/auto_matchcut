@@ -1,4 +1,4 @@
-"""Parameters of the two reference person transitions."""
+"""Person transition presets and reference-compatible edit parameters."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields, replace
@@ -33,6 +33,7 @@ class PersonEdit:
     res: tuple[int, int] = (1920, 1080)
     key_frames: str = "auto"
     flip_b: bool = False
+    glasses_fade: Interval | None = None
 
     def __post_init__(self):
         if self.key_frames not in ("auto", "ends"):
@@ -53,6 +54,11 @@ class PersonEdit:
     @classmethod
     def front(cls) -> PersonEdit:
         return cls(bg_mode="front", bg=None, bg_blur=0)
+
+    @classmethod
+    def global_preset(cls) -> PersonEdit:
+        return cls(reveal=(0.30, 0.66), body_pri=0.7, bg=(0.50, 0.66),
+                   bg_blur=26, glasses_fade=(0.22, 0.36))
 
     @classmethod
     def from_dict(cls, values: dict) -> PersonEdit:
