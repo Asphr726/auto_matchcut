@@ -1,4 +1,5 @@
 """Run the person cut and save its key-frame analysis and edit diagnostics."""
+from dataclasses import asdict
 import json
 from pathlib import Path
 import subprocess
@@ -6,15 +7,15 @@ import subprocess
 import cv2
 import numpy as np
 
-from ..media import MediaError
-from . import analysis, keyframes, sources
-from .assemble import FPS, FilmMeasurements, assemble, encoder
+from ..media import MediaError, probe
+from . import analysis, keyframes, keyselect, sources
+from .assemble import FilmMeasurements, assemble, encoder
 from .config import PersonEdit
 
 SAMPLES = (0, 0.2, 0.35, 0.45, 0.55, 0.7, 0.85, 1.0)
 
 
-def _stream_facts(path, count):
+def _stream_facts(path, count, fps):
     """Read container metadata only. The bundled FFmpeg may lack a system ffprobe."""
     try:
         data = subprocess.check_output([
@@ -22,13 +23,13 @@ def _stream_facts(path, count):
             "-of", "json", str(path),
         ])
     except FileNotFoundError:
-        return f"{count} frames, {count / FPS:.6f} s at {FPS} fps, no audio stream (encoder settings)"
+        return f"{count} frames, {count / fps:.6f} s at {fps:g} fps, no audio stream (encoder settings)"
     except subprocess.CalledProcessError as exc:
         raise MediaError(f"ffprobe failed for {path}") from exc
     streams = json.loads(data)["streams"]
     if len(streams) != 1 or streams[0]["codec_type"] != "video" or int(streams[0]["nb_frames"]) != count:
         raise MediaError(f"expected one video stream with {count} frames in {path}")
-    return f"{count} frames, {streams[0]['duration']} s at {FPS} fps, no audio stream (ffprobe)"
+    return f"{count} frames, {streams[0]['duration']} s at {fps:g} fps, no audio stream (ffprobe)"
 
 
 def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geom):
@@ -54,10 +55,18 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
         faces = (data.extra or {}).get("face_count")
         note = "; selected the largest face by bounding box" if faces and faces > 1 else ""
         lines.append(f"- Side {side}: face count = {faces if faces is not None else 'not recorded'}{note}")
+    lines.append(f"- Key frames (one-based): A {geom.user_key_frame}, B {geom.film_key_frame}")
+    for score in meta.get("key_frame_scores", []):
+        lines.append(f"- A {score['a']['frame']} / B {score['b']['frame']} score (lower wins) = "
+                     f"{score['total']:.6f} (pose {score['pose']:.6f}, scale {score['scale']:.6f}, "
+                     f"blur {score['blur']:.6f}, boundary {score['boundary']:.6f})")
+    for warning in meta.get("warnings", []):
+        lines.append(f"- **Warning** {warning}")
     lines += ["", "## Transition", ""]
+    lines.append(f"- Duration = {edit.n / geom.user_fps:.6f} s ({edit.n} frames)")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
-    lines += [f"- Tf_end*24 = {meta['Tf'][-1] * 24:.6f}",
+    lines += [f"- Tf_end*{geom.film_fps_unique:g} = {meta['Tf'][-1] * geom.film_fps_unique:.6f}",
               "", "## Camera track", "", "| j | inliers | matches |", "|---:|---:|---:|"]
     for row in meta["camera_track"]:
         lines.append(f"| {row['j']} | {row['inliers']} | {row['matches']} |")
@@ -71,15 +80,19 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
 def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 fixtures_align_pts=None, fixtures_seg_dir=None) -> int:
     geom = keyframes.SourceGeometry()
+    edit = edit.at_fps(geom.user_fps)
+    scores = []
     if (fixtures_align_pts is None) != (fixtures_seg_dir is None):
         raise ValueError("fixtures_align_pts and fixtures_seg_dir must be provided together")
     if fixtures_align_pts is not None:
         keys = keyframes.load_fixtures(fixtures_align_pts, fixtures_seg_dir)
         source = f"fixtures ({fixtures_align_pts}, {fixtures_seg_dir})"
     else:
+        if edit.key_frames == "auto":
+            geom, scores = keyselect.select_keyframes(video_a, video_b, geom, edit)
         a, = sources.side_frames("A", video_a, geom.user_key_frame, geom.user_key_frame)
         b, = sources.side_frames("B", video_b, geom.film_key_frame, geom.film_key_frame)
-        keys = analysis.analyze_keyframes(a, b, geom)
+        keys = analysis.analyze_keyframes(a, b, geom, flip_b=edit.flip_b)
         source = "auto"
 
     out = Path(output_dir)
@@ -97,12 +110,16 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 cv2.putText(sheet, f"t = {t:.2f}   frame {index}", (x + 12, y + height + 23),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 1, cv2.LINE_AA)
 
-    with encoder(out / "morph.mp4", edit.res) as write:
-        meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample)
-    facts = _stream_facts(out / "morph.mp4", count)
+    film_fps = probe(video_b).fps
+    with encoder(out / "morph.mp4", edit.res, geom.user_fps) as write:
+        meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample,
+                                             film_fps=film_fps)
+    meta["key_frame_scores"] = [dict(asdict(score), total=score.total) for score in scores]
+    facts = _stream_facts(out / "morph.mp4", count, geom.user_fps)
     if not cv2.imwrite(str(out / "contact_sheet.png"), sheet):
         raise OSError(f"could not write {out / 'contact_sheet.png'}")
     (out / "transition_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     report = _report(meta, edit, keys, source, facts, measurements, geom)
     (out / "report.md").write_text(report, encoding="utf-8")
+    print(f"morph.mp4: {count} frames = {count / geom.user_fps:.2f}s -> {output_dir}")
     return count

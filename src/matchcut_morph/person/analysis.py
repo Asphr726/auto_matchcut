@@ -144,6 +144,19 @@ def _select_face(detector, image: np.ndarray, side: str, frame: int):
     return face, len(faces)
 
 
+def candidate_face(image: np.ndarray, side: str, frame: int):
+    """Use only the cached CPU face model during the key-frame search."""
+    with _MODEL_LOCK:
+        face, _ = _select_face(_face_model(_resolve_model_dir()), image, side, frame)
+    return face
+
+
+def film_design_frame(native, geom, flip_b):
+    """Mirror about the centre of the selected crop, which can be off-centre in B."""
+    image = geom.film_key_design(native)
+    return cv2.flip(image, 1) if flip_b else image
+
+
 def _pose_points(pose, image: np.ndarray, side: str, frame: int,
                  x_offset: float = 0, scale: float = 1) -> np.ndarray:
     result = pose.detect(_mp_image(image))
@@ -197,6 +210,7 @@ def analyze_keyframes(
     *,
     user_frame: int | None = None,
     film_frame: int | None = None,
+    flip_b: bool = False,
 ) -> KeyAnalysis:
     """Analyze A's design frame and B's rotated, full native frame on CPU.
 
@@ -218,7 +232,7 @@ def analyze_keyframes(
         raise AnalysisError(f"Side B, frame {film_frame}: native frame is smaller than geometry crops")
 
     root = _resolve_model_dir(model_dir)
-    film_design = geom.film_key_design(film_native_bgr)
+    film_design = film_design_frame(film_native_bgr, geom, flip_b)
     with _MODEL_LOCK:
         detector = _face_model(root)
         # Detect both faces before loading the other models: blank input fails
@@ -230,10 +244,15 @@ def analyze_keyframes(
         pose = _pose_model(root)
         r0, r1 = geom.film_rows
         c0, c1 = geom.film_cols_169
+        pose_image = film_native_bgr[r0:r1]
+        pose_left = c0
+        if flip_b:
+            pose_image = cv2.flip(pose_image, 1)
+            pose_left = pose_image.shape[1] - c1
         points = [
             _pose_points(pose, user_key_bgr, "A", user_frame),
-            _pose_points(pose, film_native_bgr[r0:r1], "B", film_frame,
-                         x_offset=c0, scale=geom.design_w / (c1 - c0)),
+            _pose_points(pose, pose_image, "B", film_frame,
+                         x_offset=pose_left, scale=geom.design_w / (c1 - c0)),
         ]
         segmenter = _segmenter_model(root)
         sides = []

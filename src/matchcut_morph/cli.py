@@ -15,6 +15,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-b", "--video-b", dest="video_b", help="second video (cut into)")
     ap.add_argument("-o", "--output-dir",
                     help="output folder (morph.mp4, report.md, contact_sheet.png, analysis/, seg/)")
+    presets = ("person_global", "person_front")
+    ap.add_argument("-p", "--preset", choices=presets, default="person_global",
+                    help="person preset before --set overrides (default: person_global)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="PersonEdit parameter, e.g. bg_mode=front; pair fixtures_align_pts "
                          "with fixtures_seg_dir to skip analysis (repeatable)")
@@ -28,7 +31,7 @@ def _parse_value(value: str):
         return value
 
 
-def _person_edit(values):
+def _person_edit(values, preset="person_global"):
     from .person.config import PersonEdit
 
     defaults = PersonEdit().to_dict()
@@ -36,8 +39,8 @@ def _person_edit(values):
     if unknown:
         raise ValueError(f"unknown PersonEdit keys: {sorted(unknown)}")
     for key, value in values.items():
-        if key == "bg_mode":
-            continue  # PersonEdit validates the mode.
+        if key in ("bg_mode", "key_frames", "flip_b"):
+            continue  # Validated by PersonEdit.
         elif key == "res":
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
                     any(type(v) is not int or v < 12 or v % 2 for v in value)):
@@ -54,9 +57,10 @@ def _person_edit(values):
                 raise ValueError(f"{key} must be an integer")
         elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"{key} must be a finite number")
-    if values.get("bg_mode") == "front":
-        values.update(bg=None, bg_blur=0)
-    return PersonEdit.from_dict(values)
+    # Keep the legacy bg_mode switch equivalent to choosing the matching preset.
+    mode = values.get("bg_mode", "front" if preset == "person_front" else "global")
+    base = PersonEdit.front() if mode == "front" else PersonEdit()
+    return PersonEdit.from_dict({**base.to_dict(), **values})
 
 
 def _person_main(args) -> int:
@@ -75,14 +79,13 @@ def _person_main(args) -> int:
             fixtures[name] = value
     if len(fixtures) == 1:
         raise ValueError("fixtures_align_pts and fixtures_seg_dir must be provided together")
-    edit = _person_edit(values)
+    edit = _person_edit(values, args.preset)
     for name in ("video_a", "video_b", "output_dir"):
         if not getattr(args, name):
             raise ValueError(f"--{name.replace('_', '-')} is required")
 
     from .person.pipeline import render_film
-    n = render_film(args.video_a, args.video_b, args.output_dir, edit, **fixtures)
-    print(f"morph.mp4: {n} frames = {n / 30:.2f}s -> {args.output_dir}")
+    render_film(args.video_a, args.video_b, args.output_dir, edit, **fixtures)
     return 0
 
 

@@ -23,11 +23,13 @@ def test_help_excludes_removed_options_and_terms(capsys):
     assert exc.value.code == 0
     help_text = capsys.readouterr().out.lower()
     for term in ("--pipeline", "--mute", "--sam2", "--face", "--mask-", "--mask-seq-",
-                 "--frame-", "--time-", "--variants", "--preset", "--background", "--duration",
+                 "--frame-", "--time-", "--variants", "--background", "--duration",
                  "--pre-a", "--post-b", "--max-push-in", "--config", "--inspect",
                  "audio", "mute", "sam2", "pipeline"):
         assert term not in help_text
     assert "--set" in help_text
+    assert "--preset" in help_text
+    assert "person_global" in help_text and "person_front" in help_text
 
 
 @pytest.mark.parametrize("flag", ["--pipeline", "--mute", "--sam2", "--face", "--mask-a", "--variants"])

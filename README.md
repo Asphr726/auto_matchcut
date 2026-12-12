@@ -1,6 +1,6 @@
 # matchcut-morph
 
-Create a person-to-person match-cut transition between two videos. Each key frame must contain one main person with a detectable face and shoulders. The output is silent. The current source geometry and frame selection are tuned to the supplied reference video pair; general support for other footage is future work.
+Create a person-to-person match-cut transition between two videos. Each key frame must contain one main person with a detectable face and shoulders. The output is silent and uses clip A's frame rate from the source geometry. The default source geometry is tuned to the supplied reference video pair.
 
 ## Install
 
@@ -22,18 +22,30 @@ Automatic analysis downloads InsightFace `buffalo_l`, MediaPipe `pose_landmarker
 matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_ref
 ```
 
-Repeat `--set KEY=VALUE` to change person transition parameters. Values accept JSON numbers and arrays; quote arrays for the shell. For the expanding front background variant:
+Choose `--preset person_global` (default) for a global background dissolve or `--preset person_front` for an expanding reveal. The short form is `-p`. Repeat `--set KEY=VALUE` to override the preset, regardless of argument order. Values accept JSON numbers, booleans and arrays. Quote arrays for the shell.
 
 ```bash
 matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
-  --set bg_mode=front
+  --preset person_front --set n=72
 ```
+
+### Choosing the cut
+
+By default, the renderer samples every third native frame in roughly the last second of A and the first second of B. It compares face yaw and pitch, face-box size and sharpness inside each box. A penalty for trimming favours the clip boundaries. A slows to rest on its selected frame and B accelerates from its selected frame. Footage after A's key frame and before B's key frame is omitted. Use `--set key_frames=ends` to keep both boundaries.
+
+The report shows the best two matches when available. Lower scores win. Face analysis uses the largest face and records a note when several are present. Missing faces or shoulders on the chosen pair stop the render with the side and frame number. Opposite yaw signs trigger a warning. To mirror B throughout selection, analysis, transition and playback, use `--set flip_b=true`.
+
+Nearly equal face sizes use translation. A smaller face in B produces a pull-out. The push-in is capped at 2.5×, with any remaining size difference handled by the landmark warp.
+
+### Edit parameters
 
 Intervals below are fractions of transition progress, from 0 to 1. Defaults reproduce the global reference.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `n` | `60` | Transition frames (2 seconds at 30 fps) |
+| `key_frames` | `auto` | Search for a match or use `ends` for A's last and B's first frame |
+| `flip_b` | `false` | Mirror B horizontally |
+| `n` | `round(2 × fps)` | Transition frame count, 60 at 30 fps. An explicit count overrides the two-second default |
 | `user_stop` | `0.28` | A slows to a stop over this initial interval |
 | `film_go` | `[0.55,1.0]` | B accelerates to full speed |
 | `cam` | `[0.0,0.58]` | Push-in interval |
@@ -67,7 +79,7 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_fixtures 
   --set fixtures_seg_dir=reference/fixtures/seg
 ```
 
-The segmentation directory contains `{u,m}_{head,headneck,person}.png`. Fixtures must correspond to the input key frames.
+The segmentation directory contains `{u,m}_{head,headneck,person}.png`. Fixtures bypass the key-frame search and must match the clip boundaries. When using `flip_b=true`, supply B fixtures analysed in the mirrored orientation.
 
 ### Outputs
 
