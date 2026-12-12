@@ -210,13 +210,13 @@ def _cadence(differences, fps):
 
 
 def detect_source_geometry(video_a, video_b, res=(1920, 1080)) -> SourceGeometry:
-    """Inspect both clips, preserving the legacy reference cut's duration policy."""
+    """Inspect both clips, using decoded frame counts for their endpoints."""
     from .sources import native_frames
     _validate_resolution(res)
     try:
         user = detect_user_geometry(video_a)
     except (OSError, media.MediaError) as exc:
-        raise media.MediaError(f'Side A, frame 235: {exc}') from exc
+        raise media.MediaError(f'Side A ({video_a}): {exc}') from exc
     try:
         info, count, active = _inspect(*_identity(video_b))
         rows, cols = _aspect_crop(active, res)
@@ -250,9 +250,9 @@ def detect_source_geometry(video_a, video_b, res=(1920, 1080)) -> SourceGeometry
         return replace(user, film_rows=rows, film_cols_169=cols, film_cols_src=source,
                        film_fps_native=info.fps, film_fps_unique=fps, pulldown=pulldown,
                        pulldown_thresh=threshold, pulldown_scan=scan, film_uniq=uniq,
-                       film_last_frame=min(SourceGeometry().film_last_frame, count), detection_notes=notes)
+                       film_last_frame=count, detection_notes=notes)
     except (OSError, media.MediaError) as exc:
-        raise media.MediaError(f'Side B, frame 1: {exc}') from exc
+        raise media.MediaError(f'Side B ({video_b}): {exc}') from exc
 
 
 def detection_report(geom: SourceGeometry) -> dict:

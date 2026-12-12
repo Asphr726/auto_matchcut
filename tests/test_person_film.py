@@ -55,8 +55,10 @@ def test_assembly_order_and_native_crop(monkeypatch):
 
 
 def test_cli_media_error(tmp_path, capsys):
-    assert main(["-a", str(tmp_path / "missing"), "-b", "b", "-o", str(tmp_path)]) == 2
-    assert "Side A, frame 235" in capsys.readouterr().err
+    missing = tmp_path / "missing"
+    assert main(["-a", str(missing), "-b", "b", "-o", str(tmp_path)]) == 2
+    error = capsys.readouterr().err
+    assert "Side A" in error and str(missing) in error
 
 
 def _require(*paths):

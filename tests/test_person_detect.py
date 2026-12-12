@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from matchcut_morph.person import sources
+from matchcut_morph.media import MediaError
 from matchcut_morph.person.detect import _aspect_crop, _cadence, detect_source_geometry, detection_report
 from matchcut_morph.person.keyframes import SourceGeometry
 
@@ -70,6 +71,20 @@ def test_letterbox_and_pillarbox(videos):
     assert pillar.film_cols_src == (16, 144)
     assert pillar.film_cols_169 == (16, 144)
     assert pillar.film_rows == (9, 81)
+
+
+def test_film_last_frame_uses_decoded_count(videos):
+    geom = detect_source_geometry(videos["a"], videos["native"])
+    # The generated native clip contains exactly 90 decoded frames.
+    decoded_count = sum(1 for _ in sources.native_frames(videos["native"], 1, 90))
+    assert geom.film_last_frame == decoded_count == 90
+
+
+def test_detection_error_names_side_b_and_file(videos, tmp_path):
+    missing = tmp_path / "missing-b.mp4"
+    with pytest.raises(MediaError) as caught:
+        detect_source_geometry(videos["a"], missing)
+    assert str(caught.value).startswith(f"Side B ({missing}):")
 
 
 @pytest.mark.parametrize("res", [(640, 480), (1080, 1920), (1920, 1082)])
@@ -151,6 +166,7 @@ def test_reference_detection_and_unique_frames():
     assert geom.user_key_frame == 235
     assert geom.user_fps == 30
     assert geom.film_key_frame == 1
+    assert geom.film_last_frame == 341
     assert geom.film_fps_unique == 24
     assert geom.pulldown
     report = json.loads(json.dumps(detection_report(geom)))
