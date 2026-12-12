@@ -6,6 +6,7 @@ and PNG mask precision, so they can be written with ``keyframes.save_fixtures``.
 """
 from __future__ import annotations
 
+import atexit
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -102,11 +103,14 @@ def _pose_model(root: Path):
     from mediapipe.tasks.python import vision
 
     path = _ensure_task_model(root, "pose_landmarker_heavy.task")
-    return vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+    model = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
         base_options=mpt.BaseOptions(model_asset_path=str(path), delegate=mpt.BaseOptions.Delegate.CPU),
         running_mode=vision.RunningMode.IMAGE, num_poses=1,
         min_pose_detection_confidence=0.2,
     ))
+    # Close cached Tasks before Python tears down their dispatcher modules.
+    atexit.register(model.close)
+    return model
 
 
 @lru_cache(maxsize=None)
@@ -115,10 +119,12 @@ def _segmenter_model(root: Path):
     from mediapipe.tasks.python import vision
 
     path = _ensure_task_model(root, "selfie_multiclass_256x256.tflite")
-    return vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+    model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
         base_options=mpt.BaseOptions(model_asset_path=str(path), delegate=mpt.BaseOptions.Delegate.CPU),
         output_confidence_masks=True, output_category_mask=False,
     ))
+    atexit.register(model.close)
+    return model
 
 
 def _mp_image(image_bgr: np.ndarray):

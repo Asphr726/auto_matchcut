@@ -1,5 +1,18 @@
 # matchcut-morph：用主体变形把两段视频接成一段
 
+## 人物转场（默认）
+
+当前按示例素材的帧号、尺寸和电影裁切区域拼接。自动分析在 CPU 上运行，首次使用会下载缺少的模型，默认缓存到 `~/.cache/matchcut_morph`。
+
+```bash
+matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_ref
+```
+
+默认输出 1080p、30 fps、无音轨的 `morph.mp4`。同目录有 `report.md`、`contact_sheet.png`、`transition_meta.json` 和分析结果（`analysis/align_pts.json`、`seg/`）。
+用 `--set bg_mode=front` 切换到前沿揭示背景。要跳过自动分析，可同时传入 `--set fixtures_align_pts=reference/fixtures/analysis/align_pts.json` 和 `--set fixtures_seg_dir=reference/fixtures/seg`。
+
+## 物体转场（下文使用 `--pipeline object`）
+
 给两段视频、各自匹配帧上的主体 mask、以及 B 的匹配帧（切入点），输出一段完整视频：
 
 ```
@@ -29,7 +42,7 @@ uv pip install -e ".[sam2]"     # --sam2：SAM 2.1 逐帧 mask（建议有 GPU�
 ## 快速开始
 
 ```bash
-.venv/bin/matchcut-morph \
+.venv/bin/matchcut-morph --pipeline object \
     -a A.mp4 --mask-a A_mask.png \
     -b B.mp4 --mask-b B_mask.png --frame-b 1138 \
     -o out/
@@ -114,7 +127,7 @@ uv pip install -e ".[sam2]"     # --sam2：SAM 2.1 逐帧 mask（建议有 GPU�
 ```
 
 ```bash
-.venv/bin/matchcut-morph --config pair.json -o out/
+.venv/bin/matchcut-morph --pipeline object --config pair.json -o out/
 ```
 
 字段说明：

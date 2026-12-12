@@ -44,13 +44,24 @@ def native_frames(path: str | PathLike, first: int, last: int) -> Iterator[np.nd
         proc.wait()
 
 
+def side_frames(side: str, path: str | PathLike, first: int, last: int) -> Iterator[np.ndarray]:
+    """Preserve the clip and requested frame context even if probing fails."""
+    index = first
+    try:
+        for frame in native_frames(path, first, last):
+            yield frame
+            index += 1
+    except media.MediaError as exc:
+        raise media.MediaError(f"Side {side}, frame {min(index, last)}: {exc}") from exc
+
+
 class UserSource:
     """One-based A frames, cached once as float32 for interpolation."""
 
     def __init__(self, path: str | PathLike, geom: SourceGeometry, first: int):
         self.frames = {
             i: frame.astype(np.float32)
-            for i, frame in enumerate(native_frames(path, first, geom.user_key_frame), first)
+            for i, frame in enumerate(side_frames("A", path, first, geom.user_key_frame), first)
         }
 
     def __getitem__(self, index: int) -> np.ndarray:
@@ -78,7 +89,7 @@ class FilmSource:
         self.frames: dict[int, np.ndarray] = {}
         prev = None
         first = geom.film_key_frame
-        scan = native_frames(path, first, first + geom.pulldown_scan - 1)
+        scan = side_frames("B", path, first, first + geom.pulldown_scan - 1)
         for i, frame in enumerate(scan, first):
             gray = cv2.resize(cv2.cvtColor(frame[r0:r1, c0:c1], cv2.COLOR_BGR2GRAY),
                               (260, 146), interpolation=cv2.INTER_AREA).astype(np.float32)

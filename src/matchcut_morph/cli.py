@@ -1,12 +1,13 @@
-"""Command line: two videos + two subject masks + the matched frame -> one video joined by a morph.
+"""Join two videos with a silent person transition or a mask-based object morph.
 
-    matchcut-morph -a A.mp4 --mask-a A_mask.png -b B.mp4 --mask-b B_mask.png --frame-b 1138 -o out/
-    matchcut-morph --config pair.json -o out/ --background snap --face
+    matchcut-morph -a video/video.mp4 -b video/movie.MOV -o out/
+    matchcut-morph --pipeline object --config pair.json -o out/ --background snap --face
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -22,9 +23,10 @@ EDIT_FLAGS = {"preset": "preset", "background": "background_mode", "duration": "
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="matchcut-morph",
-        description="Join video A and video B with a morph of the matched subject: A plays from its start to "
-                    "the matched frame (default: A's last frame), the subject morphs into B's subject, and B "
-                    "plays from its matched frame to its end.")
+        description="Join two videos with a silent person transition. Use --pipeline object for "
+                    "manual masks, matched frames, style presets and audio.")
+    ap.add_argument("--pipeline", choices=["object", "person"], default="person",
+                    help="rendering pipeline (default: person)")
     g = ap.add_argument_group("inputs (or put them in --config)")
     g.add_argument("-a", "--video-a", dest="video_a", help="first video (cut away from)")
     g.add_argument("-b", "--video-b", dest="video_b", help="second video (cut into)")
@@ -50,8 +52,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sam2", action="store_true", help="propagate masks with SAM 2 (needs the 'sam2' extra)")
     s.add_argument("--mute", action="store_true", help="no soundtrack (default: A's sound crossfades into B's)")
     s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="any other edit parameter, e.g. --set feather_px_at_1080p=6 (repeatable)")
-    ap.add_argument("--variants", default="",
+                   help="edit parameter, e.g. --set bg_mode=front, or pair fixtures_align_pts "
+                        "with fixtures_seg_dir to skip person analysis (repeatable)")
+    ap.add_argument("--variants", default=None,
                     help="also render comparison versions: 'all' or a list of short_dissolve,snap,object_reveal,"
                          "aligned_hard_cut,full_dissolve")
     ap.add_argument("--inspect", action="store_true", help="validate the inputs, print the resolved config and exit")
@@ -104,8 +107,89 @@ def _raw_config(args) -> tuple[dict, str | None]:
     return raw, base
 
 
+def _person_edit(values):
+    from .person.config import PersonEdit
+
+    defaults = PersonEdit().to_dict()
+    unknown = values.keys() - defaults.keys()
+    if unknown:
+        raise ValueError(f"unknown PersonEdit keys: {sorted(unknown)}")
+    for key, value in values.items():
+        if key == "bg_mode":
+            continue  # PersonEdit validates the mode.
+        elif key == "res":
+            if (not isinstance(value, (list, tuple)) or len(value) != 2 or
+                    any(type(v) is not int or v < 12 or v % 2 for v in value)):
+                raise ValueError("res must be a pair of even integers >= 12")
+        elif isinstance(defaults[key], tuple):
+            if key == "bg" and value is None:
+                continue
+            if (not isinstance(value, (list, tuple)) or len(value) != 2 or
+                    any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                        for v in value) or value[0] >= value[1]):
+                raise ValueError(f"{key} must be an increasing pair of finite numbers")
+        elif key in ("n", "seed"):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{key} must be an integer")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
+    if values.get("bg_mode") == "front":
+        values.update(bg=None, bg_blur=0)
+    return PersonEdit.from_dict(values)
+
+
+def _person_main(args) -> int:
+    object_flags = (PAIR_FLAGS.keys() - {"video_a", "video_b"}) | EDIT_FLAGS.keys() | {"variants"}
+    for name in sorted(object_flags):
+        if getattr(args, name) is not None:
+            raise ValueError(f"--{name.replace('_', '-')} is only available with --pipeline object")
+    for name in ("face", "sam2", "mute", "inspect"):
+        if getattr(args, name):
+            raise ValueError(f"--{name} is only available with --pipeline object")
+
+    raw, base = _raw_config(args)
+    unknown = raw.keys() - {"video_a", "video_b", "edit"}
+    if unknown:
+        raise ValueError(f"unknown person config keys: {sorted(unknown)}")
+    values = raw["edit"]
+    overrides = {item.split("=", 1)[0].strip() for item in args.set}
+    fixtures = {}
+    for name in ("fixtures_align_pts", "fixtures_seg_dir"):
+        if name in values:
+            value = values.pop(name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a nonempty path")
+            fixtures[name] = str(Path(base) / value) if base and name not in overrides else value
+    if len(fixtures) == 1:
+        raise ValueError("fixtures_align_pts and fixtures_seg_dir must be provided together")
+    edit = _person_edit(values)
+
+    def source(name):
+        value = raw.get(name)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"--{name.replace('_', '-')} is required")
+        if getattr(args, name) is None and base:
+            return str(Path(base) / value)
+        return value
+
+    a, b = source("video_a"), source("video_b")
+    if not args.output_dir:
+        raise ValueError("--output-dir is required")
+    from .person.pipeline import render_film
+    n = render_film(a, b, args.output_dir, edit, **fixtures)
+    print(f"morph.mp4: {n} frames = {n / 30:.2f}s -> {args.output_dir}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.pipeline == "person":
+        try:
+            return _person_main(args)
+        except (ValueError, RuntimeError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+
     from . import config as MC
     from . import media
     from .masks import MaskError
@@ -124,7 +208,7 @@ def main(argv=None) -> int:
         if args.variants == "all":
             variants = list(VARIANT_FILES)
         else:
-            variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+            variants = [v.strip() for v in (args.variants or "").split(",") if v.strip()]
             bad = set(variants) - set(VARIANT_FILES)
             if bad:
                 raise MC.ConfigError(f"unknown variants {sorted(bad)}; choose from {sorted(VARIANT_FILES)}")
