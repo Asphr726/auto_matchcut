@@ -10,26 +10,40 @@ import numpy as np
 from ..media import MediaError
 from . import analysis, keyframes, keyselect, sources
 from .assemble import FilmMeasurements, assemble, encoder
+from .audio import mux_audio
 from .config import PersonEdit
 
 SAMPLES = (0, 0.2, 0.35, 0.45, 0.55, 0.7, 0.85, 1.0)
 
 
-def _stream_facts(path, count, fps):
+def _stream_facts(path, count, fps, audio):
     """Read container metadata only. The bundled FFmpeg may lack a system ffprobe."""
     try:
         data = subprocess.check_output([
-            "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,nb_frames,duration",
+            "ffprobe", "-v", "error", "-show_entries",
+            "stream=codec_type,codec_name,channels,sample_rate,nb_frames,duration",
             "-of", "json", str(path),
         ])
     except FileNotFoundError:
-        return f"{count} frames, {count / fps:.6f} s at {fps:g} fps, no audio stream (encoder settings)"
+        sound = (f"AAC stereo audio at {audio['sample_rate']} Hz" if audio["written"] else "no audio stream")
+        return f"{count} frames, {count / fps:.6f} s at {fps:g} fps, {sound} (encoder settings)"
     except subprocess.CalledProcessError as exc:
         raise MediaError(f"ffprobe failed for {path}") from exc
     streams = json.loads(data)["streams"]
-    if len(streams) != 1 or streams[0]["codec_type"] != "video" or int(streams[0]["nb_frames"]) != count:
+    videos = [s for s in streams if s["codec_type"] == "video"]
+    sounds = [s for s in streams if s["codec_type"] == "audio"]
+    if len(videos) != 1 or int(videos[0]["nb_frames"]) != count or len(sounds) != int(audio["written"]):
         raise MediaError(f"expected one video stream with {count} frames in {path}")
-    return f"{count} frames, {streams[0]['duration']} s at {fps:g} fps, no audio stream (ffprobe)"
+    sound = "no audio stream"
+    if sounds:
+        track = sounds[0]
+        if (track["codec_name"] != "aac" or track["channels"] != 2 or
+                int(track["sample_rate"]) != audio["sample_rate"] or
+                abs(float(track["duration"]) - count / fps) > 1 / fps):
+            raise MediaError(f"unexpected audio format or duration in {path}")
+        audio["duration"] = float(track["duration"])
+        sound = f"AAC stereo audio, {track['sample_rate']} Hz, {track['duration']} s"
+    return f"{count} frames, {videos[0]['duration']} s at {fps:g} fps, {sound} (ffprobe)"
 
 
 def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geom):
@@ -38,6 +52,9 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
     lines = [
         "# Person film", "",
         f"morph.mp4: {facts}.",
+        f"Rates: A measured {geom.user_fps_native:g} fps (effective {geom.user_fps:g}), "
+        f"B native {geom.film_fps_native:g} fps (unique {geom.film_fps_unique:g}), "
+        f"output {edit.output_fps(geom.user_fps):g} fps.",
         "", "## Acceptance (before encoding)", "",
         f"- Transition frame 0 vs A frame {meta['user_first_in_transition']} mean absolute difference "
         f"(MAD) = {measurements.first_mad:.6f}",
@@ -67,8 +84,15 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
     for warning in meta.get("warnings", []):
         lines.append(f"- **Warning** {warning}")
     lines += ["", "## Detected sources", "", "```json",
-              json.dumps(geom.to_dict(), indent=2), "```", "", "## Transition", ""]
-    lines.append(f"- Duration = {edit.n / geom.user_fps:.6f} s ({edit.n} frames)")
+              json.dumps(geom.to_dict(), indent=2), "```"]
+    audio = meta["audio"]
+    lines += ["", "## Audio", "",
+              f"- Written = {audio['written']}" + (f" ({audio['reason']})" if audio["reason"] else ""),
+              f"- Sources = {audio['sources']}", f"- Sample rate = {audio['sample_rate']} Hz",
+              f"- Equal-power crossfade window (output seconds) = {audio['crossfade_window']}",
+              f"- Source times = output time + offset: A {audio['a_offset']:.9f} s, "
+              f"B {audio['b_offset']:.9f} s", "", "## Transition", ""]
+    lines.append(f"- Duration = {edit.n / edit.output_fps(geom.user_fps):.6f} s ({edit.n} frames)")
     lines.append(f"- Background defocus profile = {meta['bg_defocus_profile']}")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
@@ -116,16 +140,19 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
                 cv2.putText(sheet, f"t = {t:.2f}   frame {index}", (x + 12, y + height + 23),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 1, cv2.LINE_AA)
 
-    film_fps = geom.film_fps_native  # detected native B rate; the continuation samples it at A's rate
-    with encoder(out / "morph.mp4", edit.res, geom.user_fps) as write:
+    film_fps = geom.film_fps_native
+    fps = edit.output_fps(geom.user_fps)
+    with encoder(out / "morph.mp4", edit.res, fps) as write:
         meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample,
                                              film_fps=film_fps)
     meta["key_frame_scores"] = [dict(asdict(score), total=score.total) for score in scores]
-    facts = _stream_facts(out / "morph.mp4", count, geom.user_fps)
+    meta["audio"] = mux_audio(out / "morph.mp4", video_a, video_b, meta, edit, count, fps)
+    facts = _stream_facts(out / "morph.mp4", count, fps, meta["audio"])
     if not cv2.imwrite(str(out / "contact_sheet.png"), sheet):
         raise OSError(f"could not write {out / 'contact_sheet.png'}")
     (out / "transition_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     report = _report(meta, edit, keys, source, facts, measurements, geom)
     (out / "report.md").write_text(report, encoding="utf-8")
-    print(f"morph.mp4: {count} frames = {count / geom.user_fps:.2f}s -> {output_dir}")
+    sound = f"AAC stereo {meta['audio']['sample_rate']} Hz" if meta["audio"]["written"] else "no audio stream"
+    print(f"morph.mp4: {count} frames = {count / fps:.2f}s at {fps:g} fps, {sound} -> {output_dir}")
     return count

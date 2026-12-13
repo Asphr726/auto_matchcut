@@ -1,6 +1,6 @@
 # matchcut-morph
 
-Create a person-to-person match-cut transition between two videos. Each key frame must contain one main person with a detectable face and shoulders. The output is silent and uses clip A's frame rate from the source geometry. The default source geometry is tuned to the supplied reference video pair.
+Create a person-to-person match-cut transition between two videos. Each key frame must contain one main person with a detectable face and shoulders. The output uses clip A's frame rate by default and carries available source audio with a short crossfade. The default source geometry is tuned to the supplied reference video pair.
 
 ## Install
 
@@ -35,6 +35,8 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
   --preset person_front --set n=72
 ```
 
+Use `--set fps=30` to write the complete film at 30 fps, or `--set audio=false` for a silent film. The source sections are sampled at the output rate. Audio plays at normal speed, aligned to A before the transition and B after it, with a 0.5-second equal-power crossfade centred on the head switch. Missing audio is silent. The audio sample rate is preserved when both sources agree, otherwise 48 kHz is used.
+
 ### Choosing the cut
 
 By default, the renderer samples every third native frame in roughly the last second of A and the first second of B. It compares face yaw and pitch, face-box size and sharpness inside each box. A penalty for trimming favours the clip boundaries. A slows to rest on its selected frame and B accelerates from its selected frame. Footage after A's key frame and before B's key frame is omitted. Use `--set key_frames=ends` to keep both boundaries.
@@ -51,6 +53,8 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 | --- | --- | --- |
 | `key_frames` | `auto` | Search for a match or use `ends` for A's last and B's first frame |
 | `flip_b` | `false` | Mirror B horizontally |
+| `fps` | `null` | Output frames per second; `null` uses A's rate |
+| `audio` | `true` | Include available source audio; set to `false` for silent output |
 | `n` | `round(2 × fps)` | Transition frame count, 60 at 30 fps. An explicit count overrides the two-second default |
 | `user_stop` | `0.28` | A slows to a stop over this initial interval |
 | `film_go` | `[0.30,0.70]` | B accelerates from its key frame to full speed over this interval |

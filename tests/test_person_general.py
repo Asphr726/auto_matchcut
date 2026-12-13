@@ -230,7 +230,8 @@ def test_ends_flip_report_and_movie(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(pipeline, "assemble", capture)
     assert cli.main(["-a", "a", "-b", "b", "-o", str(tmp_path), "--set", "key_frames=ends",
-                     "--set", "flip_b=true", "--set", "n=2", "--set", "res=[96,60]"]) == 0
+                     "--set", "flip_b=true", "--set", "audio=false",
+                     "--set", "n=2", "--set", "res=[96,60]"]) == 0
     log = capsys.readouterr()
     assert "9 frames = 0.36s" in log.out
     report = (tmp_path / "report.md").read_text()

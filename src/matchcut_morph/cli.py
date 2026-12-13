@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-p", "--preset", choices=presets, default="person_global",
                     help="person preset before --set overrides (default: person_global)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                    help="PersonEdit parameter, e.g. bg_mode=front; pair fixtures_align_pts "
+                    help="PersonEdit parameter, e.g. fps=30, audio=false, bg_mode=front; pair fixtures_align_pts "
                          "with fixtures_seg_dir to skip analysis (repeatable)")
     return ap
 
@@ -39,7 +39,7 @@ def _person_edit(values, preset="person_global"):
     if unknown:
         raise ValueError(f"unknown PersonEdit keys: {sorted(unknown)}")
     for key, value in values.items():
-        if key in ("bg_mode", "key_frames", "flip_b"):
+        if key in ("bg_mode", "key_frames", "flip_b", "fps", "audio"):
             continue  # Validated by PersonEdit.
         elif key == "res":
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or

@@ -114,6 +114,7 @@ def test_fixtures_film(tmp_path):
          patch.object(analysis, "analyze_keyframes", side_effect=AssertionError("unexpected analysis")):
         assert main(["-a", str(A), "-b", str(B), "-o", str(tmp_path),
                      "--preset", "person_reference",
+                     "--set", "audio=false",
                      "--set", f"fixtures_align_pts={ALIGN}", "--set", f"fixtures_seg_dir={SEG}"]) == 0
     movie = tmp_path / "morph.mp4"
     info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams",

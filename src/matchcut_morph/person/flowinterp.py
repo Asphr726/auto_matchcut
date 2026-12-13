@@ -47,9 +47,10 @@ def timeline(edit, geom):
     ru = np.array([1 - ramp(t, (0.0, edit.user_stop)) for t in ts])
     R = ru[:-1].sum()
     # An early key frame can leave less than one ramp's worth of footage.
-    Rint = min(int(round(R)), geom.user_key_frame - 1)
-    ru *= Rint / R
-    dt = 1.0 / geom.user_fps
+    fps = edit.output_fps(geom.user_fps)
+    Rint = min(int(round(R * geom.user_fps / fps)), geom.user_key_frame - 1)
+    ru *= Rint * fps / geom.user_fps / R
+    dt = 1.0 / fps
     tau = np.zeros(edit.n)
     tau[-1] = (geom.user_key_frame - 1) / geom.user_fps
     for k in range(edit.n - 2, -1, -1):
