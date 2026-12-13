@@ -119,6 +119,10 @@ def _text_strips(mean, std, bounds, glyph_stats=None, samples=None):
     gx = cv2.Sobel(glyph_mean, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(glyph_mean, cv2.CV_32F, 0, 1, ksize=3)
     sharp = np.hypot(gx, gy) > 60
+    # Opaque text near the background's mean is visible in temporal spread.
+    sx = cv2.Sobel(glyph_std, cv2.CV_32F, 1, 0, ksize=3)
+    sy = cv2.Sobel(glyph_std, cv2.CV_32F, 0, 1, ksize=3)
+    sharp |= np.hypot(sx, sy) > 60
     moving = cv2.blur(glyph_std, (51, 51)) > 4
     strokes = ((glyph_std < 3) & sharp & (glyph_mean > 50) & moving).astype(np.uint8)
     kx, ky = max(5, round(w * .0125) | 1), max(3, round(h * .008) | 1)
@@ -179,7 +183,11 @@ def _text_strips(mean, std, bounds, glyph_stats=None, samples=None):
         if not (left or right) or y < y0 or y + bh > y1:
             continue
         mask = ((labels[y:y+bh, x:x+bw] == label) & (strokes[y:y+bh, x:x+bw] > 0))
-        if samples is not None and not _persistent_glyph(samples, glyph_mean, mask, (x, y, bw, bh)):
+        # Fixed glyph pixels need not keep their edges against moving texture.
+        noise = std[y:y+bh, x:x+bw]
+        texture_spread = np.median(noise[~mask]) if (~mask).any() else 0
+        stationary = np.quantile(noise[mask], .75) < min(3, .25 * texture_spread)
+        if not stationary and samples is not None and not _persistent_glyph(samples, glyph_mean, mask, (x, y, bw, bh)):
             continue
         if right:
             x1 = min(x1, int(x - pad))

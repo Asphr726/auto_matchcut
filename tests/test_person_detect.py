@@ -148,6 +148,22 @@ def test_static_text_strip_is_excluded(videos):
     assert gray.film_rows == (0, 90)
 
 
+@pytest.mark.parametrize("luminance", [128, 160, 180, 200, 230])
+def test_opaque_glyph_over_moving_texture_in_encoded_clip(tmp_path, luminance):
+    frames = np.random.default_rng(0).integers(30, 220, (12, 360, 640), dtype=np.uint8)
+    for frame in frames:
+        cv2.putText(frame, "MENU 123", (3, 140), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, luminance, 1, cv2.LINE_8)
+    path = tmp_path / "opaque.mkv"
+    subprocess.run([
+        FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "gray", "-s", "640x360", "-r", "30",
+        "-i", "pipe:0", "-c:v", "ffv1", "-threads", "1", str(path),
+    ], input=frames.tobytes(), check=True, capture_output=True)
+
+    assert _inspect(*_identity(path))[2] == (0, 360, 86, 640)
+
+
 @pytest.mark.parametrize("persistent", [False, True])
 def test_solid_edge_panel_must_persist_across_shots(tmp_path, persistent):
     # The first 90 frames resemble UI: a uniform left band with sharp lines,
