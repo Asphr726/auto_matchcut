@@ -82,7 +82,7 @@ def _candidates(side, path, geom, fps, flip_b=False):
         sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         candidates.append(Candidate(i, pitch, yaw, sqrt(float(w) * h), sharpness, abs(i - boundary) / fps))
     if not candidates:
-        raise analysis.AnalysisError(f"Side {side}, frame {boundary}: no face detected in frames {first}..{last}")
+        raise analysis.NoFaceError(f"Side {side}, frame {boundary}: no face detected in frames {first}..{last}")
     return candidates
 
 

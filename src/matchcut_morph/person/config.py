@@ -36,8 +36,11 @@ class PersonEdit:
     key_frames: str = "auto"
     flip_b: bool = False
     glasses_fade: Interval | None = None
+    align: str = "face"
 
     def __post_init__(self):
+        if self.align not in ("face", "subject"):
+            raise ValueError("align must be 'face' or 'subject'")
         if self.key_frames not in ("auto", "ends"):
             raise ValueError("key_frames must be 'auto' or 'ends'")
         if not isinstance(self.flip_b, bool):

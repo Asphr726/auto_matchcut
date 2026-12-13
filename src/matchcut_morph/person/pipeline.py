@@ -1,8 +1,9 @@
 """Run the person cut and save its key-frame analysis and edit diagnostics."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import cv2
 import numpy as np
@@ -51,15 +52,28 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
         "`reference/target/reference_global_bg.mp4`.",
         "", f"Analysis: {source}", "",
     ]
-    for side, data in (("A", keys.u), ("B", keys.m)):
-        faces = (data.extra or {}).get("face_count")
-        note = "; selected the largest face by bounding box" if faces and faces > 1 else ""
-        lines.append(f"- Side {side}: face count = {faces if faces is not None else 'not recorded'}{note}")
+    lines.append(f"- Alignment = {meta['align']} ({meta['align_reason']})")
     lines.append(f"- Key frames (one-based): A {geom.user_key_frame}, B {geom.film_key_frame}")
-    detected = "yes" if meta["glasses_detected"] else "no"
-    fade = meta["glasses_fade"]
-    lines.append(f"- A glasses detected = {detected}, mask pixels = {meta['glasses_mask_pixels']}, "
-                 f"fade interval = {fade if fade is not None else 'off (detection skipped)'}")
+    if meta["align"] == "subject":
+        hair = f"{meta['hair_iou']:.4f}" if meta["hair_iou"] is not None else "unavailable (too little hair)"
+        dx, dy = meta["translation"]
+        lines += [
+            f"- B alignment frame (zero-based, native) = {meta['film_alignment_frame']}",
+            f"- B uses the full film width with the detected window at x = {meta['film_window_x']} output pixels.",
+            f"- Hair IoU = {hair}",
+            f"- Fit using {meta['alignment_mask']} masks, IoU = {meta['alignment_iou']:.4f}",
+            f"- A to B scale = {meta['s']:.4f}, translation in output pixels = ({dx:.2f}, {dy:.2f})",
+            "- Glasses fade disabled because subject alignment uses no landmarks.",
+        ]
+    else:
+        for side, data in (("A", keys.u), ("B", keys.m)):
+            faces = (data.extra or {}).get("face_count")
+            note = "; selected the largest face by bounding box" if faces and faces > 1 else ""
+            lines.append(f"- Side {side}: face count = {faces if faces is not None else 'not recorded'}{note}")
+        detected = "yes" if meta["glasses_detected"] else "no"
+        fade = meta["glasses_fade"]
+        lines.append(f"- A glasses detected = {detected}, mask pixels = {meta['glasses_mask_pixels']}, "
+                     f"fade interval = {fade if fade is not None else 'off (detection skipped)'}")
     for score in meta.get("key_frame_scores", []):
         lines.append(f"- A {score['a']['frame']} / B {score['b']['frame']} score (lower wins) = "
                      f"{score['total']:.6f} (pose {score['pose']:.6f}, scale {score['scale']:.6f}, "
@@ -72,13 +86,14 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
     lines.append(f"- Background defocus profile = {meta['bg_defocus_profile']}")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
         lines.append(f"- {name} = {meta[name]}")
-    lines += [f"- Tf_end*{geom.film_fps_unique:g} = {meta['Tf'][-1] * geom.film_fps_unique:.6f}",
-              "", "## Camera track", "", "| j | inliers | matches |", "|---:|---:|---:|"]
-    for row in meta["camera_track"]:
-        lines.append(f"| {row['j']} | {row['inliers']} | {row['matches']} |")
-    lines += ["", "## Lab statistics", ""]
-    for side, stats in meta["lab"].items():
-        lines.append(f"- {side}: mean = {stats['mean']}, std = {stats['std']}")
+    lines.append(f"- Tf_end*{geom.film_fps_unique:g} = {meta['Tf'][-1] * geom.film_fps_unique:.6f}")
+    if meta["align"] == "face":
+        lines += ["", "## Camera track", "", "| j | inliers | matches |", "|---:|---:|---:|"]
+        for row in meta["camera_track"]:
+            lines.append(f"| {row['j']} | {row['inliers']} | {row['matches']} |")
+        lines += ["", "## Lab statistics", ""]
+        for side, stats in meta["lab"].items():
+            lines.append(f"- {side}: mean = {stats['mean']}, std = {stats['std']}")
     lines += ["", "## Edit parameters", "", "```json", json.dumps(edit.to_dict(), indent=2), "```", ""]
     return "\n".join(lines)
 
@@ -90,19 +105,38 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
     scores = []
     if (fixtures_align_pts is None) != (fixtures_seg_dir is None):
         raise ValueError("fixtures_align_pts and fixtures_seg_dir must be provided together")
+    keys = None
+    warning = None
+    source = "auto"
+    reason = "align=subject requested"
     if fixtures_align_pts is not None:
+        if edit.align == "subject":
+            raise ValueError("face fixtures cannot be used with align=subject")
         keys = keyframes.load_fixtures(fixtures_align_pts, fixtures_seg_dir)
         source = f"fixtures ({fixtures_align_pts}, {fixtures_seg_dir})"
-    else:
-        if edit.key_frames == "auto":
-            geom, scores = keyselect.select_keyframes(video_a, video_b, geom, edit)
-        a, = sources.side_frames("A", video_a, geom.user_key_frame, geom.user_key_frame)
-        b, = sources.side_frames("B", video_b, geom.film_key_frame, geom.film_key_frame)
-        keys = analysis.analyze_keyframes(a, b, geom, flip_b=edit.flip_b)
-        source = "auto"
+        reason = "supplied landmarks"
+    elif edit.align == "face":
+        ends = geom
+        try:
+            if edit.key_frames == "auto":
+                geom, scores = keyselect.select_keyframes(video_a, video_b, geom, edit)
+            a, = sources.side_frames("A", video_a, geom.user_key_frame, geom.user_key_frame)
+            b, = sources.side_frames("B", video_b, geom.film_key_frame, geom.film_key_frame)
+            keys = analysis.analyze_keyframes(a, b, geom, flip_b=edit.flip_b)
+            reason = "faces detected on both sides"
+        except analysis.NoFaceError as exc:
+            geom, scores = ends, []
+            reason = "automatic fallback after missing face"
+            warning = f"{exc}. Falling back to subject alignment at the clip boundaries."
+            print(f"warning: {warning}", file=sys.stderr)
 
     out = Path(output_dir)
-    keyframes.save_fixtures(keys, out / "analysis/align_pts.json", out / "seg")
+    if keys is None:
+        edit = replace(edit, align="subject", key_frames="ends", glasses_fade=None,
+                       bg_mode="global", bg=edit.bg or PersonEdit.global_preset().bg)
+        out.mkdir(parents=True, exist_ok=True)
+    else:
+        keyframes.save_fixtures(keys, out / "analysis/align_pts.json", out / "seg")
     width = 640
     height = round(width * edit.res[1] / edit.res[0])
     sheet = np.zeros((4 * (height + 32), 2 * width, 3), np.uint8)
@@ -120,6 +154,9 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
     with encoder(out / "morph.mp4", edit.res, geom.user_fps) as write:
         meta, count, measurements = assemble(video_a, video_b, keys, edit, geom, write, sample,
                                              film_fps=film_fps)
+    meta["align_reason"] = reason
+    if warning:
+        meta["warnings"].append(warning)
     meta["key_frame_scores"] = [dict(asdict(score), total=score.total) for score in scores]
     facts = _stream_facts(out / "morph.mp4", count, geom.user_fps)
     if not cv2.imwrite(str(out / "contact_sheet.png"), sheet):

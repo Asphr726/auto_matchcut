@@ -84,7 +84,7 @@ class FilmSource:
     """Zero-based unique B frames in the reference's prescaled render space."""
 
     def __init__(self, path: str | PathLike, geom: SourceGeometry,
-                 res: tuple[int, int], need_j: int, min_unique: int = 0):
+                 res: tuple[int, int], need_j: int, min_unique: int = 0, *, full_width=False):
         """Scan ``geom.pulldown_scan`` native frames from the key frame, continuing (up to
         ``geom.film_last_frame``) only while unique index ``max(need_j, min_unique)`` is unseen."""
         ow, oh = res
@@ -93,7 +93,7 @@ class FilmSource:
         s0, s1 = geom.film_cols_src
         fsc = ow / (c1 - c0)
         pad = (c0 - s0) * fsc
-        if abs(pad - round(pad)) >= 1e-6:
+        if not full_width and abs(pad - round(pad)) >= 1e-6:
             raise ValueError("film pad must be integral at this resolution")
         self.pad_o = int(round(pad))
         self.width = int(round((s1 - s0) * fsc))
@@ -122,7 +122,18 @@ class FilmSource:
             if not geom.pulldown or prev is None or np.abs(gray - prev).mean() > geom.pulldown_thresh:
                 self.uniq.append(i)
                 j = len(self.uniq) - 1
-                if j <= need_j:
+                if j <= need_j and full_width:
+                    # Preserve the exact playback crop, even when the two extra
+                    # strips have asymmetric, fractional prescaled widths.
+                    self.pad_o = round(c0 * fsc)
+                    right = round((frame.shape[1] - c1) * fsc)
+                    self.width = self.pad_o + ow + right
+                    strips = [(0, c0, self.pad_o), (c0, c1, ow), (c1, frame.shape[1], right)]
+                    self.frames[j] = np.hstack([
+                        cv2.resize(frame[r0:r1, lo:hi], (width, oh), interpolation=cv2.INTER_AREA)
+                        for lo, hi, width in strips if width
+                    ])
+                elif j <= need_j:
                     self.frames[j] = cv2.resize(frame[r0:r1, s0:s1], (self.width, oh),
                                                 interpolation=cv2.INTER_AREA).astype(np.float32)
             self.u_of_i[i] = len(self.uniq) - 1

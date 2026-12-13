@@ -74,7 +74,7 @@ def encoder(path: Path, res: tuple[int, int], fps: float):
         movie.replace(path)
 
 
-def assemble(video_a, video_b, analysis: KeyAnalysis, edit: PersonEdit, geom: SourceGeometry,
+def assemble(video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, geom: SourceGeometry,
              write: Callable[[np.ndarray], None],
              on_transition: Callable[[int, np.ndarray], None], *,
              film_fps: float = 60.0) -> tuple[dict, int, FilmMeasurements]:

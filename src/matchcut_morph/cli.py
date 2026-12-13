@@ -39,7 +39,7 @@ def _person_edit(values, preset="person_global"):
     if unknown:
         raise ValueError(f"unknown PersonEdit keys: {sorted(unknown)}")
     for key, value in values.items():
-        if key in ("bg_mode", "key_frames", "flip_b"):
+        if key in ("bg_mode", "key_frames", "flip_b", "align"):
             continue  # Validated by PersonEdit.
         elif key == "res":
             if (not isinstance(value, (list, tuple)) or len(value) != 2 or
