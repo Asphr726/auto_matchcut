@@ -132,8 +132,7 @@ def render_film(video_a, video_b, output_dir, edit: PersonEdit, *,
 
     out = Path(output_dir)
     if keys is None:
-        edit = replace(edit, align="subject", key_frames="ends", glasses_fade=None,
-                       bg_mode="global", bg=edit.bg or PersonEdit.global_preset().bg)
+        edit = replace(edit, align="subject", key_frames="ends", glasses_fade=None).at_fps(geom.user_fps)
         out.mkdir(parents=True, exist_ok=True)
     else:
         keyframes.save_fixtures(keys, out / "analysis/align_pts.json", out / "seg")

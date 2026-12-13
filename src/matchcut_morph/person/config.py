@@ -57,8 +57,11 @@ class PersonEdit:
             raise ValueError("need n >= 2 and positive user_stop, soft and valid_feather")
 
     def at_fps(self, fps: float) -> PersonEdit:
-        """Resolve the two-second default once A's frame rate is known."""
-        return replace(self, n=round(2.0 * fps)) if self.n is None else self
+        """Resolve render defaults shared by film, assembly and transition callers."""
+        edit = replace(self, n=round(2.0 * fps)) if self.n is None else self
+        if edit.align == "subject" and edit.bg_mode == "front":
+            edit = replace(edit, bg_mode="global", bg=edit.bg or self.global_preset().bg)
+        return edit
 
     @classmethod
     def front(cls) -> PersonEdit:

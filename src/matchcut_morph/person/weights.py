@@ -73,6 +73,17 @@ def background_defocus(t, edit: PersonEdit):
     return ramp(t, (b0 - pad, mid)) * (1 - ramp(t, (mid, b1 + pad)))
 
 
+def masked_blur(layer, background, sigma, *, fallback=None):
+    """Normalise by the background support in each Gaussian footprint."""
+    support = cv2.GaussianBlur(background, (0, 0), sigma)
+    colors = cv2.GaussianBlur(layer * background[..., None], (0, 0), sigma)
+    result = colors / np.maximum(support[..., None], 1e-6)
+    if fallback is not None:
+        missing = support < 1e-6
+        result[missing] = fallback[missing]
+    return result
+
+
 def blur_background(iu, im, person, t, edit: PersonEdit):
     if edit.bg_mode != "global" or edit.bg_blur <= 0:
         return iu, im
@@ -81,6 +92,11 @@ def blur_background(iu, im, person, t, edit: PersonEdit):
         return iu, im
     sigma = edit.bg_blur * bt
     bg = cv2.resize(1 - np.clip(person * 1.3, 0, 1), edit.res, interpolation=cv2.INTER_LINEAR)[..., None]
+    if edit.align == "subject":
+        def masked(layer):
+            return layer * (1 - bg) + masked_blur(layer, bg[..., 0], sigma) * bg
+
+        return masked(iu), masked(im)
 
     def defocus(layer):
         return layer * (1 - bg) + cv2.GaussianBlur(layer, (0, 0), sigma) * bg

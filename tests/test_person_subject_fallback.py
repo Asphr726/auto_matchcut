@@ -1,5 +1,6 @@
 """Small end-to-end checks for face-free subject selection."""
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import cv2
@@ -7,7 +8,7 @@ import numpy as np
 import pytest
 
 from matchcut_morph import cli
-from matchcut_morph.person import analysis, pipeline, render, sources
+from matchcut_morph.person import analysis, assemble, pipeline, render, sources
 from matchcut_morph.person.config import PersonEdit
 from matchcut_morph.person.keyframes import SourceGeometry
 
@@ -106,3 +107,58 @@ def test_align_option_validation():
     assert cli._person_edit({}).align == "face"
     with pytest.raises(ValueError, match="align"):
         cli._person_edit({"align": "other"})
+
+
+def test_front_subject_normalized_at_each_entry(synthetic_sources):
+    edit = replace(PersonEdit.front(), align="subject", n=6, res=(96, 54))
+    assert edit.bg is None
+    resolved = edit.at_fps(synthetic_sources.user_fps)
+    assert resolved.bg_mode == "global" and resolved.bg == PersonEdit.global_preset().bg
+    direct, assembled = [], []
+    render.render_transition("a", "b", None, edit, geom=synthetic_sources, on_frame=direct.append)
+    assemble.assemble("a", "b", None, edit, synthetic_sources, lambda _: None,
+                      lambda _, frame: assembled.append(frame), film_fps=synthetic_sources.film_fps_native)
+    assert len(direct) == edit.n
+    np.testing.assert_array_equal(assembled, direct)
+
+
+def test_poor_subject_fit_warns_in_report(synthetic_sources, monkeypatch, tmp_path):
+    def incompatible(image):
+        mask = np.zeros(image.shape[:2], np.uint8)
+        if image.shape[1] == 96:
+            mask[24:29, 8:88] = 1
+        else:
+            mask[4:52, 52:57] = 1
+        return mask, mask
+
+    monkeypatch.setattr(analysis, "subject_masks", incompatible)
+    assert _render(tmp_path, "--set", "align=subject") == 0
+    assert "**Warning** Poor subject alignment" in (tmp_path / "report.md").read_text()
+
+
+def test_missed_hair_switches_without_revealing_film_background(synthetic_sources, monkeypatch):
+    geom = replace(synthetic_sources, design_w=640, design_h=360, film_rows=(0, 360),
+                   film_cols_169=(0, 640), film_cols_src=(0, 640))
+    edit = PersonEdit(align="subject", n=5, res=(640, 360), head=(.1, .4), bg=(.6, .9), bg_blur=0)
+    mask = np.zeros((360, 640), np.uint8)
+    mask[40:320, 200:440] = 1
+    monkeypatch.setattr(analysis, "subject_masks", lambda _: (mask, mask))
+
+    def frames(path, first, last):
+        frame = np.full((360, 640, 3), 200 if path == "a" else 25, np.uint8)
+        frame[mask > 0] = 0 if path == "a" else 240
+        if path == "a":
+            frame[90:260, 194:200] = 0  # loose strands missed by the mask
+        for _ in range(first, last + 1):
+            yield frame
+
+    monkeypatch.setattr(sources, "native_frames", frames)
+    output = []
+    render.render_transition("a", "b", None, edit, geom=geom, on_frame=output.append)
+    assert output[0][180, 194, 0] == 0
+    # Compare to the same feathered edge above the stray hair.
+    clean = int(output[2][68, 194, 0])
+    assert clean > 175
+    assert output[2][180, 194, 0] == pytest.approx(clean, abs=3)
+    assert output[2][180, 320, 0] == 240
+    assert output[-1][180, 194, 0] == 25

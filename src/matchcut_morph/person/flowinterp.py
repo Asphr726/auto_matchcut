@@ -22,10 +22,19 @@ class Timeline:
     need_j: int
     user_last: int
     film_fps_unique: float
+    user_fps: float = 30.0
+    subject: bool = False
 
     @property
     def film_next_j(self):
         """Zero-based unique frame at which the native movie resumes."""
+        if self.subject:
+            # Subject rendering samples the nearest unique frame. Advance from
+            # that actual sample and preserve the next output frame's cadence.
+            position = self.Tf[-1] * self.film_fps_unique
+            last = int(np.rint(position))
+            next_at_cadence = int(np.rint(position + self.film_fps_unique / self.user_fps))
+            return max(last + 1, next_at_cadence)
         return int(round(self.Tf[-1] * self.film_fps_unique + 0.8))
 
     def film_next(self, u_of_i):
@@ -60,7 +69,8 @@ def timeline(edit, geom):
         Tf[k] = Tf[k - 1] + rf[k - 1] * dt
     need_j = int(np.ceil(Tf[-1] * geom.film_fps_unique)) + 1
     return Timeline(ts, tau, Tf, Rint, need_j,
-                    geom.user_key_frame - Rint - 1, geom.film_fps_unique)
+                    geom.user_key_frame - Rint - 1, geom.film_fps_unique,
+                    geom.user_fps, edit.align == "subject")
 
 
 class FlowInterpolator:

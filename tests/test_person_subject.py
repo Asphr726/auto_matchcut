@@ -9,6 +9,29 @@ import pytest
 
 from matchcut_morph.person import analysis, pipeline, subject
 from matchcut_morph.person.config import PersonEdit
+from matchcut_morph.person.weights import blur_background
+
+
+@pytest.mark.parametrize("scale", [.5, 2.25])
+def test_similarity_adapts_to_mask_area(scale):
+    a = np.zeros((480, 640), np.uint8)
+    cv2.ellipse(a, (160, 112), (72, 84), 14, 0, 360, 1, -1)
+    b = cv2.warpAffine(a, np.float32([[scale, 0, 80], [0, scale, 24]]), (640, 480))
+    fit = subject.fit_similarity(a, b)
+    assert fit.scale == pytest.approx(scale, rel=.03)
+    np.testing.assert_allclose(fit.translation, [80, 24], atol=5)
+    assert fit.iou > .93
+
+
+def test_subject_defocus_excludes_bright_foreground():
+    edit = replace(PersonEdit.global_preset(), align="subject", res=(160, 90), bg_blur=5)
+    person = np.zeros((90, 160), np.float32)
+    person[:, 40:120] = 1
+    image = np.full((90, 160, 3), 16, np.float32)
+    image[:, 40:120] = 255
+    # High contrast at both edges and zero background support in the centre.
+    for layer in blur_background(image, image, person, .4, edit):
+        np.testing.assert_allclose(layer, image, atol=.001)
 
 
 def test_similarity_and_cameras():

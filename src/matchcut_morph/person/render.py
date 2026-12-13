@@ -84,7 +84,8 @@ def _face_layers(video_a, film, analysis, edit, geom, timing, meta):
         im = color.transfer(im, st_m, st_u, edit.color_amt * (1 - ramp(t, edit.color_m)))
 
         wq, person = weights.at(t, warp.maps(*geometry.quarter), warp.center)
-        yield iu, im, wq, person
+        iu, im = blur_background(iu, im, person, t, edit)
+        yield iu, im, wq
 
 
 def render_transition(
@@ -124,10 +125,8 @@ def render_transition(
         layers = subject.layers(video_a, film, edit, geom, timing, meta)
     else:
         layers = _face_layers(video_a, film, analysis, edit, geom, timing, meta)
-    for k, (iu, im, wq, person) in enumerate(layers):
-        t = timing.ts[k]
+    for k, (iu, im, wq) in enumerate(layers):
         wf = cv2.resize(wq, edit.res, interpolation=cv2.INTER_LINEAR)[..., None]
-        iu, im = blur_background(iu, im, person, t, edit)
         out = iu * (1 - wf) + im * wf
         frame = np.clip(out + 0.5, 0, 255).astype(np.uint8)
         if directory is not None:

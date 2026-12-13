@@ -7,6 +7,7 @@ import numpy as np
 
 from . import analysis, sources
 from .flowinterp import ramp
+from .weights import blur_background, masked_blur
 
 
 def _affine(scale, translation):
@@ -43,9 +44,8 @@ def fit_similarity(mask_a, mask_b) -> Similarity:
     h, w = b.shape
     area_b = b.sum()
     radius = 30
-    best = None
-    for percent in range(90, 171, 2):
-        scale = percent / 100
+
+    def evaluate(scale):
         origin = cb - scale * ca + radius
         # Warp once per scale. Sliding B across the padded result evaluates
         # every integer offset, including the prototype's three-pixel grid.
@@ -58,9 +58,15 @@ def fit_similarity(mask_a, mask_b) -> Similarity:
         iou = inter / (area + area_b - inter)
         y, x = np.unravel_index(iou.argmax(), iou.shape)
         score = min(1., float(iou[y, x]))
-        if best is None or score > best.iou:
-            best = Similarity(scale, (origin - [x, y]) * 4, ca * 4, score)
-    return best
+        return Similarity(scale, (origin - [x, y]) * 4, ca * 4, score)
+
+    # Search a factor of two either side of the area-derived estimate.
+    # Log spacing gives small and large subjects the same relative precision.
+    estimate = float(np.sqrt(area_b / a.sum()))
+    step = 2 ** (1 / 24)
+    coarse = max((evaluate(estimate * step ** k) for k in range(-24, 25)), key=lambda fit: fit.iou)
+    return max((evaluate(coarse.scale * step ** (k / 10)) for k in range(-10, 11)),
+               key=lambda fit: fit.iou)
 
 
 def _film_view(image, matrix):
@@ -105,6 +111,9 @@ def layers(video_a, film, edit, geom, timing, meta):
     # Less than 0.1% of the output is too little hair to constrain scale.
     hair = min(cv2.countNonZero(ah), cv2.countNonZero(bh)) >= .001 * ow * oh
     fit = fit_similarity(ah, bh) if hair else fit_similarity(ap, bp)
+    if fit.iou < .5:
+        meta["warnings"].append(
+            f"Poor subject alignment (IoU {fit.iou:.3f} below 0.5). Check the overlap at the switch.")
     meta.update(
         alignment_mask="hair" if hair else "person", alignment_iou=fit.iou,
         hair_iou=fit.iou if hair else None, s=fit.scale, c=fit.center.tolist(),
@@ -112,6 +121,9 @@ def layers(video_a, film, edit, geom, timing, meta):
         film_alignment_frame=film.uniq[j] - 1, film_window_x=film.pad_o,
         glasses_fade=None, glasses_detected=False, glasses_mask_pixels=0,
     )
+    # Include loose hair just beyond the segmentation before feathering.
+    radius = max(1, round(.025 * quarter[0]))
+    grow = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
     for t, i, j in zip(timing.ts, a_indices, b_indices):
         ma, mb = fit.cameras(ramp(t, edit.cam), film.pad_o)
         a = cv2.warpAffine(user[i], ma, edit.res, flags=cv2.INTER_LANCZOS4,
@@ -123,6 +135,20 @@ def layers(video_a, film, edit, geom, timing, meta):
         # extended pixels too, or its texture cuts off at a horizontal seam.
         pa = cv2.warpAffine(masks("A", i)[1], ma / 4, quarter, borderMode=cv2.BORDER_REFLECT_101)
         pb = cv2.warpAffine(masks("B", j)[1][rows], mb / 4, quarter, borderMode=cv2.BORDER_REPLICATE)
-        person = cv2.GaussianBlur(np.maximum(pa, pb).astype(np.float32), (0, 0), quarter[0] / 160)
-        weight = np.maximum(ramp(t, edit.head) * person, ramp(t, edit.bg))
-        yield a.astype(np.float32), b.astype(np.float32), weight, person
+        union = np.maximum(pa, pb)
+        feather = quarter[0] / 160
+        person = cv2.GaussianBlur(union.astype(np.float32), (0, 0), feather)
+        switch = cv2.GaussianBlur(cv2.dilate(union, grow).astype(np.float32), (0, 0), feather)
+        bg = ramp(t, edit.bg)
+        weight = np.maximum(ramp(t, edit.head) * switch, bg)
+        a, b = blur_background(a.astype(np.float32), b.astype(np.float32), person, t, edit)
+        if weight.max() > bg:
+            # Where A's silhouette extends past B, reveal the surrounding
+            # A background until the background dissolve catches up. Otherwise
+            # the widened switch would draw a ring of B's background.
+            film_person = cv2.GaussianBlur(pb.astype(np.float32), (0, 0), feather)
+            gap = (1 - film_person) * (weight - bg) / np.maximum(weight, 1e-6)
+            fill = masked_blur(cv2.resize(a, quarter, interpolation=cv2.INTER_AREA),
+                               np.clip(1 - switch, 0, 1), radius, fallback=cv2.resize(b, quarter))
+            b += cv2.resize(gap, edit.res)[..., None] * (cv2.resize(fill, edit.res) - b)
+        yield a, b, weight
