@@ -7,3 +7,7 @@ build/
 dist/
 outputs/
 .DS_Store
+# source footage and large reference renders stay local (see IMPROVEMENT_REPORT.md section 8)
+video/
+reference/target/
+reference/work/

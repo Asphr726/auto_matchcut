@@ -1,9 +1,8 @@
 """Screen-space elements of real footage that are not part of the scene.
 
 * Burned-in overlays (subtitles, watermarks): pixels that stay fixed on screen while the
-  scene around them moves. They must not be tracked (zero motion), warped with the subject
-  or smeared into clean plates; the renderer keeps them screen-fixed and fades them with
-  their clip's background, and inpaints them out of the subject layer.
+  scene around them moves. Detection and inpainting helpers are retained for future
+  person-source crop detection.
 * A subtitle band crossing the subject splits its mask into pieces; ``bridge_mask`` closes
   the gap across the band only.
 """
