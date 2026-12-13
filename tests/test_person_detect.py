@@ -8,9 +8,12 @@ import cv2
 import numpy as np
 import pytest
 
-from matchcut_morph.person import sources
+from matchcut_morph import media
+from matchcut_morph.person import detect, sources
 from matchcut_morph.media import MediaError
-from matchcut_morph.person.detect import _aspect_crop, _cadence, detect_source_geometry, detection_report
+from matchcut_morph.person.detect import (
+    _aspect_crop, _cadence, _identity, _inspect, detect_source_geometry, detection_report,
+)
 from matchcut_morph.person.keyframes import SourceGeometry
 
 
@@ -80,6 +83,40 @@ def test_film_last_frame_uses_decoded_count(videos):
     assert geom.film_last_frame == decoded_count == 90
 
 
+def test_sample_frames_only_transfers_selected_native_pixels(videos, monkeypatch):
+    path = videos["native"]
+    indices = [90, 1, 44, 44, 79]
+    expected = {i: cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                for i, frame in enumerate(sources.native_frames(path, 1, 90), 1) if i in indices}
+    info = media.probe(path)
+    transferred = []
+    popen = subprocess.Popen
+
+    class CountedPipe:
+        def __init__(self, pipe):
+            self.pipe = pipe
+
+        def read(self, size):
+            data = self.pipe.read(size)
+            transferred.append(len(data))
+            return data
+
+        def close(self):
+            self.pipe.close()
+
+    def counted_popen(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        proc.stdout = CountedPipe(proc.stdout)
+        return proc
+
+    monkeypatch.setattr(detect.subprocess, "Popen", counted_popen)
+    actual = detect._sample_frames(path, indices, info)
+    assert list(actual) == sorted(expected)
+    for index in expected:
+        np.testing.assert_array_equal(actual[index], expected[index])
+    assert sum(transferred) == len(expected) * info.width * info.height * 3
+
+
 def test_detection_error_names_side_b_and_file(videos, tmp_path):
     missing = tmp_path / "missing-b.mp4"
     with pytest.raises(MediaError) as caught:
@@ -109,6 +146,41 @@ def test_static_text_strip_is_excluded(videos):
     assert top.film_rows == (30, 150)
     gray = detect_source_geometry(videos["a"], videos["text_gray"])
     assert gray.film_rows == (0, 90)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_solid_edge_panel_must_persist_across_shots(tmp_path, persistent):
+    # The first 90 frames resemble UI: a uniform left band with sharp lines,
+    # beside moving picture. In a film, a later shot replaces that whole band.
+    rng = np.random.default_rng(0)
+    frames = rng.integers(40, 220, (120, 90, 160, 3), dtype=np.uint8)
+    panel_frames = frames if persistent else frames[:90]
+    panel_frames[:, :, :24] = 100
+    panel_frames[:, 20, 4:20] = 240
+    panel_frames[:, 50, 4:20] = 240
+    path = tmp_path / "panel.mkv"
+    subprocess.run([
+        FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "160x90", "-r", "30",
+        "-i", "pipe:0", "-c:v", "ffv1", "-threads", "1", str(path),
+    ], input=frames.tobytes(), check=True, capture_output=True)
+
+    _, count, bounds = _inspect(*_identity(path))
+    assert count == 120
+    assert bounds == (0, 90, 24 if persistent else 0, 160)
+
+
+def test_locked_off_film_picture_is_full_width(videos):
+    path = ROOT / "video/legally_blonde.mp4"
+    if not path.is_file():
+        pytest.skip("local Legally Blonde footage is unavailable")
+    assert _inspect(*_identity(path))[2] == (125, 956, 0, 1920)
+    as_a = SourceGeometry.detect(path, videos["native"])
+    assert as_a.user_rows == (125, 956)
+    assert as_a.user_cols_169 == (221, 1698)
+    as_b = SourceGeometry.detect(videos["a"], path)
+    assert as_b.film_rows == (125, 956)
+    assert as_b.film_cols_169 == (221, 1698)
 
 
 def test_pulldown_and_native_cadence(videos):
