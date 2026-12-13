@@ -36,8 +36,11 @@ class PersonEdit:
     key_frames: str = "auto"
     flip_b: bool = False
     glasses_fade: Interval | None = None
+    align: str = "face"
 
     def __post_init__(self):
+        if self.align not in ("face", "subject"):
+            raise ValueError("align must be 'face' or 'subject'")
         if self.key_frames not in ("auto", "ends"):
             raise ValueError("key_frames must be 'auto' or 'ends'")
         if not isinstance(self.flip_b, bool):
@@ -54,8 +57,11 @@ class PersonEdit:
             raise ValueError("need n >= 2 and positive user_stop, soft and valid_feather")
 
     def at_fps(self, fps: float) -> PersonEdit:
-        """Resolve the two-second default once A's frame rate is known."""
-        return replace(self, n=round(2.0 * fps)) if self.n is None else self
+        """Resolve render defaults shared by film, assembly and transition callers."""
+        edit = replace(self, n=round(2.0 * fps)) if self.n is None else self
+        if edit.align == "subject" and edit.bg_mode == "front":
+            edit = replace(edit, bg_mode="global", bg=edit.bg or self.global_preset().bg)
+        return edit
 
     @classmethod
     def front(cls) -> PersonEdit:

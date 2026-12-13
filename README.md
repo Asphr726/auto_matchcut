@@ -1,6 +1,6 @@
 # matchcut-morph
 
-Create a person-to-person match-cut transition between two videos. Each key frame must contain one main person with a detectable face and shoulders. The output is silent and uses clip A's frame rate from the source geometry. The default source geometry is tuned to the supplied reference video pair.
+Create a person-to-person match-cut transition between two videos. The renderer can align faces or match segmented subjects seen from behind. The output is silent and uses clip A's frame rate from the source geometry.
 
 ## Install
 
@@ -39,9 +39,22 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
 
 By default, the renderer samples every third native frame in roughly the last second of A and the first second of B. It compares face yaw and pitch, face-box size and sharpness inside each box. A penalty for trimming favours the clip boundaries. A slows to rest on its selected frame and B accelerates from its selected frame. Footage after A's key frame and before B's key frame is omitted. Use `--set key_frames=ends` to keep both boundaries.
 
-The report shows the best two matches when available. Lower scores win. Face analysis uses the largest face and records a note when several are present. Missing faces or shoulders on the chosen pair stop the render with the side and frame number. Opposite yaw signs trigger a warning. To mirror B throughout selection, analysis, transition and playback, use `--set flip_b=true`.
+The report shows the best two matches when available. Lower scores win. Face analysis uses the largest face and records a note when several are present. If either side has no detectable face in its search window or at a requested endpoint, the renderer switches to subject alignment and reports a warning. Missing shoulders in face mode still stop the render. Opposite yaw signs trigger a warning. To mirror B throughout selection, analysis, transition and playback, use `--set flip_b=true`.
 
 Nearly equal face sizes use translation. A smaller face in B produces a pull-out. The push-in is capped at 2.5×, with any remaining size difference handled by the landmark warp.
+
+### Matching people seen from behind
+
+Use `--set align=subject` to skip face detection. For example,
+
+```bash
+matchcut-morph -a video/legally_blonde_in.MOV -b video/legally_blonde.mp4 -o outputs/cut1 \
+  --set align=subject --set 'head=[0.22,0.42]' --set 'film_go=[0.14,0.26]' --set user_stop=0.30
+```
+
+Subject mode always keeps both clip boundaries. It aligns A's last frame to the B frame playing halfway through `head`, using the largest hair regions. If either hair region covers less than 0.1% of the output, it uses the largest person regions instead. The report gives the overlap (IoU), scale, translation and zero-based B alignment frame.
+
+The camera scales and translates both layers into B's detected window. The whole person dissolves over `head` and the background uses the global `bg` ramp and defocus settings. Subject mode uses the nearest source frame on each speed ramp and segments each distinct frame once. It skips landmark warping and glasses fading.
 
 ### Edit parameters
 
@@ -49,6 +62,7 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `align` | `face` | Try face alignment with automatic fallback, or force `subject` |
 | `key_frames` | `auto` | Search for a match or use `ends` for A's last and B's first frame |
 | `flip_b` | `false` | Mirror B horizontally |
 | `n` | `round(2 × fps)` | Transition frame count, 60 at 30 fps. An explicit count overrides the two-second default |
@@ -92,7 +106,7 @@ The segmentation directory contains `{u,m}_{head,headneck,person}.png`. Fixtures
 
 ### Outputs
 
-The output directory contains `morph.mp4`, `report.md`, `contact_sheet.png`, `transition_meta.json`, `analysis/align_pts.json`, and the `seg/` masks. The report records geometry, timing, camera tracking and render measurements.
+The output directory contains `morph.mp4`, `report.md`, `contact_sheet.png` and `transition_meta.json`. The report records alignment, geometry, timing and render measurements. Face mode also saves `analysis/align_pts.json` and the `seg/` masks for fixture reuse.
 
 ## Reference and tests
 

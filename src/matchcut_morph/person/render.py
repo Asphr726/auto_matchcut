@@ -8,7 +8,7 @@ import sys
 import cv2
 import numpy as np
 
-from . import color
+from . import color, subject
 from .camtrack import CameraTrack
 from .config import PersonEdit
 from .flowinterp import FlowInterpolator, ramp, timeline
@@ -40,33 +40,14 @@ def _mirror_film(film, ow):
     film.pad_o = film.width - ow - film.pad_o
 
 
-def render_transition(
-    video_a, video_b, analysis: KeyAnalysis, edit: PersonEdit, frames_dir=None,
-    geom=SourceGeometry(), debug=0, *, on_frame: Callable[[np.ndarray], None] | None = None,
-) -> dict:
-    """Render in order, optionally writing PNGs and/or calling on_frame with each uint8 BGR image.
-
-    debug=1 writes quarter-size weights, debug=2 also writes the two graded layers.
-    """
-    directory = Path(frames_dir) if frames_dir is not None else None
-    if directory is not None:
-        directory.mkdir(parents=True, exist_ok=True)
+def _face_layers(video_a, film, analysis, edit, geom, timing, meta):
     ow, _ = edit.res
     so = ow / geom.design_w
-    edit = edit.at_fps(geom.user_fps)
-    timing = timeline(edit, geom)
     geometry = Geometry(analysis, edit, geom)
     warnings = _warnings(analysis, geometry, edit.flip_b)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
     user = UserSource(video_a, geom, timing.user_last + 1)
-    remaining = geom.film_last_frame - geom.film_key_frame + 1
-    if geom.pulldown_scan > remaining:
-        geom = replace(geom, pulldown_scan=remaining)
-    # Long edits scan past the detection window until the join's unique frame is found.
-    film = FilmSource(video_b, geom, edit.res, timing.need_j, min_unique=timing.film_next_j)
-    if edit.flip_b:
-        _mirror_film(film, ow)
     flow = FlowInterpolator(user, film, geom)
     track = CameraTrack(film, analysis.m.person, edit.res, so, timing.need_j)
     key_a = user[geom.user_key_frame]
@@ -77,20 +58,12 @@ def render_transition(
     if edit.glasses_fade is not None:
         glasses = GlassesFade(key_a, analysis.u, edit.glasses_fade)
     mask_pixels = glasses.pixels if glasses is not None else 0
-    meta = {
-        "user_key_frame": geom.user_key_frame, "film_key_frame": geom.film_key_frame,
-        "fps": geom.user_fps, "flip_b": edit.flip_b, "warnings": warnings,
-        "n": edit.n, "user_last": timing.user_last, "user_first_in_transition": timing.user_last + 1,
-        "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
-        "res": list(edit.res), "s": geometry.s, "c": geometry.c.tolist(), "Rint": timing.Rint,
+    meta.update({
+        "warnings": warnings, "s": geometry.s, "c": geometry.c.tolist(),
         "camera_track": track.diagnostics, "lab": {"u": st_u.to_dict(), "m": st_m.to_dict()},
         "glasses_detected": mask_pixels > 0, "glasses_mask_pixels": mask_pixels,
         "glasses_fade": list(edit.glasses_fade) if edit.glasses_fade is not None else None,
-        "bg_defocus_profile": (
-            {"bg_blur_in": list(edit.bg_blur_in), "bg_blur_out": list(edit.bg_blur_out)}
-            if edit.bg_blur_in is not None else "triangular"
-        ),
-    }
+    })
     for k, t in enumerate(timing.ts):
         e = ramp(t, edit.cam)
         camera = track.at(timing.Tf[k] * geom.film_fps_unique)
@@ -111,8 +84,49 @@ def render_transition(
         im = color.transfer(im, st_m, st_u, edit.color_amt * (1 - ramp(t, edit.color_m)))
 
         wq, person = weights.at(t, warp.maps(*geometry.quarter), warp.center)
-        wf = cv2.resize(wq, edit.res, interpolation=cv2.INTER_LINEAR)[..., None]
         iu, im = blur_background(iu, im, person, t, edit)
+        yield iu, im, wq
+
+
+def render_transition(
+    video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, frames_dir=None,
+    geom=SourceGeometry(), debug=0, *, on_frame: Callable[[np.ndarray], None] | None = None,
+) -> dict:
+    """Render in order, optionally writing PNGs and/or calling on_frame with each uint8 BGR image.
+
+    debug=1 writes quarter-size weights, debug=2 also writes the two graded layers.
+    """
+    directory = Path(frames_dir) if frames_dir is not None else None
+    if directory is not None:
+        directory.mkdir(parents=True, exist_ok=True)
+    ow, _ = edit.res
+    edit = edit.at_fps(geom.user_fps)
+    timing = timeline(edit, geom)
+    remaining = geom.film_last_frame - geom.film_key_frame + 1
+    if geom.pulldown_scan > remaining:
+        geom = replace(geom, pulldown_scan=remaining)
+    # Long edits scan past the detection window until the join's unique frame is found.
+    film = FilmSource(video_b, geom, edit.res, timing.need_j, min_unique=timing.film_next_j,
+                      full_width=edit.align == "subject")
+    if edit.flip_b:
+        _mirror_film(film, ow)
+    meta = {
+        "user_key_frame": geom.user_key_frame, "film_key_frame": geom.film_key_frame,
+        "fps": geom.user_fps, "flip_b": edit.flip_b, "warnings": [], "align": edit.align,
+        "n": edit.n, "user_last": timing.user_last, "user_first_in_transition": timing.user_last + 1,
+        "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
+        "res": list(edit.res), "Rint": timing.Rint,
+        "bg_defocus_profile": (
+            {"bg_blur_in": list(edit.bg_blur_in), "bg_blur_out": list(edit.bg_blur_out)}
+            if edit.bg_blur_in is not None else "triangular"
+        ),
+    }
+    if edit.align == "subject":
+        layers = subject.layers(video_a, film, edit, geom, timing, meta)
+    else:
+        layers = _face_layers(video_a, film, analysis, edit, geom, timing, meta)
+    for k, (iu, im, wq) in enumerate(layers):
+        wf = cv2.resize(wq, edit.res, interpolation=cv2.INTER_LINEAR)[..., None]
         out = iu * (1 - wf) + im * wf
         frame = np.clip(out + 0.5, 0, 255).astype(np.uint8)
         if directory is not None:

@@ -21,7 +21,11 @@ from .keyframes import KeyAnalysis, SideAnalysis, SourceGeometry, quantize_mask
 
 
 class AnalysisError(ValueError):
-    """A key frame does not contain the required face or shoulder landmarks."""
+    """A key frame lacks the features required for alignment."""
+
+
+class NoFaceError(AnalysisError):
+    """The automatic pipeline can still align these clips by segmentation."""
 
 
 _MODEL_URLS = {
@@ -114,14 +118,14 @@ def _pose_model(root: Path):
 
 
 @lru_cache(maxsize=None)
-def _segmenter_model(root: Path):
+def _segmenter_model(root: Path, *, categories=False):
     from mediapipe.tasks import python as mpt
     from mediapipe.tasks.python import vision
 
     path = _ensure_task_model(root, "selfie_multiclass_256x256.tflite")
     model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
         base_options=mpt.BaseOptions(model_asset_path=str(path), delegate=mpt.BaseOptions.Delegate.CPU),
-        output_confidence_masks=True, output_category_mask=False,
+        output_confidence_masks=not categories, output_category_mask=categories,
     ))
     atexit.register(model.close)
     return model
@@ -137,7 +141,7 @@ def _mp_image(image_bgr: np.ndarray):
 def _select_face(detector, image: np.ndarray, side: str, frame: int):
     faces = detector.get(image)
     if not faces:
-        raise AnalysisError(f"Side {side}, frame {frame}: no face detected")
+        raise NoFaceError(f"Side {side}, frame {frame}: no face detected")
     face = max(faces, key=lambda f: float(
         (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
     ))
@@ -173,6 +177,23 @@ def _pose_points(pose, image: np.ndarray, side: str, frame: int,
     if not np.isfinite(points[[11, 12], :2]).all():
         raise AnalysisError(f"Side {side}, frame {frame}: invalid shoulder landmarks")
     return points
+
+
+def subject_masks(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the largest hair and person components as binary masks."""
+    with _MODEL_LOCK:
+        model = _segmenter_model(_resolve_model_dir(), categories=True)
+        result = model.segment(_mp_image(image))
+        labels = result.category_mask.numpy_view().reshape(image.shape[:2])
+
+    def largest(binary):
+        mask = binary.astype(np.uint8)
+        n, components, stats, _ = cv2.connectedComponentsWithStats(mask)
+        if n <= 1:
+            return mask
+        return (components == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])).astype(np.uint8)
+
+    return largest(labels == 1), largest(labels > 0)
 
 
 def _confidences(segmenter, image: np.ndarray) -> np.ndarray:
