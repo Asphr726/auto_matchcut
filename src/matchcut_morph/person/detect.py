@@ -90,13 +90,14 @@ def _persistent_glyph(samples, mean, mask, box):
         sy = cv2.Sobel(roi, cv2.CV_32F, 0, 1)
         sharpness = np.hypot(sx, sy)
         # Most strokes must stay sharp and aligned with their original edges.
-        # The entire glyph's contrast can reverse across a shot change.
+        # Contrast can reverse across a shot change or within the same glyph.
         projection = sx * gx + sy * gy
         threshold = .5 * sharpness * magnitude
         sharp = sharpness > 60
         forward = (sharp & (projection > threshold))[mask].mean()
         reverse = (sharp & (projection < -threshold))[mask].mean()
-        if max(forward, reverse) < .5:
+        # 0.75: overlay edges persist in nearly every sample at either polarity; uncorrelated texture matches ~1/2 to 2/3.
+        if forward + reverse < .75:
             return False
     return True
 
