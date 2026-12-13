@@ -29,6 +29,7 @@ class SourceGeometry:
     film_rows: tuple[int, int] = (60, 1230)       # active picture rows of B (2.39:1)
     film_cols_169: tuple[int, int] = (200, 2280)  # 16:9 area of B (width 2080)
     film_cols_src: tuple[int, int] = (5, 2475)    # columns kept for rendering (195 px margin each side)
+    film_cols_active: tuple[int, int] | None = None  # detected picture columns (UI excluded); subject canvas
     film_last_frame: int = 341         # last native frame of B used in the cut
     pulldown_scan: int = 79            # native frames scanned for unique-frame detection
     pulldown_thresh: float = 0.3       # mean abs grey difference (260x146) that starts a new unique frame

@@ -90,7 +90,11 @@ def test_rear_view_automatic_alignment(tmp_path):
     assert 1.1 <= meta["s"] <= 1.35
 
 
-def test_subject_canvas_excludes_detected_ui_strips(monkeypatch):
+@pytest.mark.parametrize("src,active", [
+    ((16, 144), None),       # no active bounds recorded: fall back to the render columns
+    ((32, 128), (16, 144)),  # face-mode margin rounded to zero; clean picture still used
+])
+def test_subject_canvas_excludes_detected_ui_strips(monkeypatch, src, active):
     from matchcut_morph.person import sources
     from matchcut_morph.person.keyframes import SourceGeometry
 
@@ -98,7 +102,8 @@ def test_subject_canvas_excludes_detected_ui_strips(monkeypatch):
     geom = SourceGeometry(
         design_w=96, design_h=54, film_key_frame=1, film_last_frame=4,
         film_fps_unique=12, film_fps_native=12, film_rows=(0, 54),
-        film_cols_169=(32, 128), film_cols_src=(16, 144), pulldown=False, pulldown_scan=4,
+        film_cols_169=(32, 128), film_cols_src=src, film_cols_active=active,
+        pulldown=False, pulldown_scan=4,
     )
 
     def frames(path, first, last):

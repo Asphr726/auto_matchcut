@@ -69,9 +69,11 @@ def test_letterbox_and_pillarbox(videos):
     assert letter.film_cols_169 == (32, 128)
     assert letter.film_cols_src[0] <= letter.film_cols_169[0]
     assert letter.film_cols_src[1] >= letter.film_cols_169[1]
+    assert letter.film_cols_active == (0, 160)
 
     pillar = detect_source_geometry(videos["a"], videos["pillar"])
     assert pillar.film_cols_src == (16, 144)
+    assert pillar.film_cols_active == (16, 144)
     assert pillar.film_cols_169 == (16, 144)
     assert pillar.film_rows == (9, 81)
 

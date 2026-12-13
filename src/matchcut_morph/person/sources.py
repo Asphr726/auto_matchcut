@@ -125,11 +125,13 @@ class FilmSource:
                 if j <= need_j and full_width:
                     # Preserve the exact playback crop, even when the two extra
                     # strips have fractional prescaled widths. The canvas stops at
-                    # the detected source columns so excluded UI never enters it.
-                    self.pad_o = round((c0 - s0) * fsc)
-                    right = round((s1 - c1) * fsc)
+                    # the detected picture columns so excluded UI never enters it,
+                    # but keeps clean picture that face-mode margins round away.
+                    a0, a1 = geom.film_cols_active or (s0, s1)
+                    self.pad_o = round((c0 - a0) * fsc)
+                    right = round((a1 - c1) * fsc)
                     self.width = self.pad_o + ow + right
-                    strips = [(s0, c0, self.pad_o), (c0, c1, ow), (c1, s1, right)]
+                    strips = [(a0, c0, self.pad_o), (c0, c1, ow), (c1, a1, right)]
                     self.frames[j] = np.hstack([
                         cv2.resize(frame[r0:r1, lo:hi], (width, oh), interpolation=cv2.INTER_AREA)
                         for lo, hi, width in strips if width

@@ -332,6 +332,7 @@ def detect_source_geometry(video_a, video_b, res=(1920, 1080)) -> SourceGeometry
             notes += (f'A measured {user.user_fps_native:g} fps uses nominal {user.user_fps:g} fps '
                       'within 0.5% to tolerate isolated timestamp gaps.',)
         return replace(user, film_rows=rows, film_cols_169=cols, film_cols_src=source,
+                       film_cols_active=(int(active[2]), int(active[3])),
                        film_fps_native=info.fps, film_fps_unique=fps, pulldown=pulldown,
                        pulldown_thresh=threshold, pulldown_scan=scan, film_uniq=uniq,
                        film_last_frame=count, detection_notes=notes)
