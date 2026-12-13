@@ -112,7 +112,7 @@ def render_transition(
         _mirror_film(film, ow)
     meta = {
         "user_key_frame": geom.user_key_frame, "film_key_frame": geom.film_key_frame,
-        "fps": geom.user_fps, "flip_b": edit.flip_b, "warnings": [], "align": edit.align,
+        "fps": edit.output_fps(geom.user_fps), "flip_b": edit.flip_b, "warnings": [], "align": edit.align,
         "n": edit.n, "user_last": timing.user_last, "user_first_in_transition": timing.user_last + 1,
         "film_next": timing.film_next(film.u_of_i), "tau": timing.tau.tolist(), "Tf": timing.Tf.tolist(),
         "res": list(edit.res), "Rint": timing.Rint,

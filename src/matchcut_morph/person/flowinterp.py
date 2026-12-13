@@ -22,7 +22,7 @@ class Timeline:
     need_j: int
     user_last: int
     film_fps_unique: float
-    user_fps: float = 30.0
+    output_fps: float = 30.0
     subject: bool = False
 
     @property
@@ -33,7 +33,7 @@ class Timeline:
             # that actual sample and preserve the next output frame's cadence.
             position = self.Tf[-1] * self.film_fps_unique
             last = int(np.rint(position))
-            next_at_cadence = int(np.rint(position + self.film_fps_unique / self.user_fps))
+            next_at_cadence = int(np.rint(position + self.film_fps_unique / self.output_fps))
             return max(last + 1, next_at_cadence)
         return int(round(self.Tf[-1] * self.film_fps_unique + 0.8))
 
@@ -56,9 +56,10 @@ def timeline(edit, geom):
     ru = np.array([1 - ramp(t, (0.0, edit.user_stop)) for t in ts])
     R = ru[:-1].sum()
     # An early key frame can leave less than one ramp's worth of footage.
-    Rint = min(int(round(R)), geom.user_key_frame - 1)
-    ru *= Rint / R
-    dt = 1.0 / geom.user_fps
+    fps = edit.output_fps(geom.user_fps)
+    Rint = min(int(round(R * geom.user_fps / fps)), geom.user_key_frame - 1)
+    ru *= Rint * fps / geom.user_fps / R
+    dt = 1.0 / fps
     tau = np.zeros(edit.n)
     tau[-1] = (geom.user_key_frame - 1) / geom.user_fps
     for k in range(edit.n - 2, -1, -1):
@@ -70,7 +71,7 @@ def timeline(edit, geom):
     need_j = int(np.ceil(Tf[-1] * geom.film_fps_unique)) + 1
     return Timeline(ts, tau, Tf, Rint, need_j,
                     geom.user_key_frame - Rint - 1, geom.film_fps_unique,
-                    geom.user_fps, edit.align == "subject")
+                    fps, edit.align == "subject")
 
 
 class FlowInterpolator:

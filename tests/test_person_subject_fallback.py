@@ -48,7 +48,7 @@ def synthetic_sources(monkeypatch):
 def _render(tmp_path, *options):
     return cli.main([
         "-a", "a", "-b", "b", "-o", str(tmp_path),
-        "--set", "n=6", "--set", "res=[96,54]", *options,
+        "--set", "n=6", "--set", "res=[96,54]", "--set", "audio=false", *options,
     ])
 
 

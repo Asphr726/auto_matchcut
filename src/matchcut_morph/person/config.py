@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields, replace
+import math
 
 Interval = tuple[float, float]
 
@@ -9,6 +10,8 @@ Interval = tuple[float, float]
 @dataclass(frozen=True)
 class PersonEdit:
     n: int | None = None
+    fps: float | None = None
+    audio: bool = True
     user_stop: float = 0.28
     film_go: Interval = (0.55, 1.0)
     cam: Interval = (0.0, 0.58)
@@ -41,6 +44,11 @@ class PersonEdit:
     def __post_init__(self):
         if self.align not in ("face", "subject"):
             raise ValueError("align must be 'face' or 'subject'")
+        if self.fps is not None and (isinstance(self.fps, bool) or
+                not isinstance(self.fps, (int, float)) or not math.isfinite(self.fps) or self.fps <= 0):
+            raise ValueError("fps must be a positive finite number or None")
+        if not isinstance(self.audio, bool):
+            raise ValueError("audio must be true or false")
         if self.key_frames not in ("auto", "ends"):
             raise ValueError("key_frames must be 'auto' or 'ends'")
         if not isinstance(self.flip_b, bool):
@@ -57,11 +65,17 @@ class PersonEdit:
             raise ValueError("need n >= 2 and positive user_stop, soft and valid_feather")
 
     def at_fps(self, fps: float) -> PersonEdit:
-        """Resolve render defaults shared by film, assembly and transition callers."""
-        edit = replace(self, n=round(2.0 * fps)) if self.n is None else self
+        """Resolve render defaults shared by film, assembly and transition callers.
+
+        The two-second default length uses the selected output rate (otherwise A's).
+        """
+        edit = replace(self, n=round(2.0 * self.output_fps(fps))) if self.n is None else self
         if edit.align == "subject" and edit.bg_mode == "front":
             edit = replace(edit, bg_mode="global", bg=edit.bg or self.global_preset().bg)
         return edit
+
+    def output_fps(self, source_fps: float) -> float:
+        return source_fps if self.fps is None else self.fps
 
     @classmethod
     def front(cls) -> PersonEdit:

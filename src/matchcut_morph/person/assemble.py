@@ -1,4 +1,4 @@
-"""Stream the three parts of the silent person film into one H.264 encoder."""
+"""Stream the three parts of the person film into one H.264 encoder."""
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -80,6 +80,7 @@ def assemble(video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, g
              film_fps: float = 60.0) -> tuple[dict, int, FilmMeasurements]:
     """Start A using the same timeline as the renderer; B's cut depends on its pulldown scan."""
     edit = edit.at_fps(geom.user_fps)
+    fps = edit.output_fps(geom.user_fps)
     previous = None
     diffs = []
 
@@ -93,10 +94,14 @@ def assemble(video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, g
 
     # Extend the existing decode by one frame for the transition entry comparison.
     user_last = timeline(edit, geom).user_last
+    user_count = 0
+    user_step = geom.user_fps / fps
     for i, frame in enumerate(sources.side_frames("A", video_a, 1, user_last + 1), 1):
         resized = cv2.resize(frame, edit.res, interpolation=cv2.INTER_LANCZOS4)
         if i <= user_last:
-            emit(resized)
+            while i - 1 == round(user_count * user_step):
+                emit(resized)
+                user_count += 1
         else:
             first_reference = resized
 
@@ -114,17 +119,23 @@ def assemble(video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, g
     meta = render.render_transition(video_a, video_b, analysis, edit, geom=geom, on_frame=transition)
     if count != edit.n or meta["user_last"] != user_last or first_mad is None:
         raise ValueError("rendered transition does not match the edit timeline")
-    count += user_last
+    count += user_count
+    meta["output_user_frames"] = user_count
+    meta["output_fps"] = fps
+    meta["transition_start"] = user_count / fps
+    meta["continuation_start"] = count / fps
+    meta["a_audio_offset"] = 0.0  # A starts at native frame 1 (time zero).
+    meta["b_audio_offset"] = (meta["film_next"] - 1) / film_fps - count / fps
     rows, cols = slice(*geom.film_rows), slice(*geom.film_cols_169)
 
     def movie_frame(frame):
         crop = cv2.resize(frame[rows, cols], edit.res, interpolation=cv2.INTER_AREA)
         return cv2.flip(crop, 1) if edit.flip_b else crop
 
-    # Sample the native movie at A's rate, starting on the first frame after
+    # Sample the native movie at the output rate, starting on the first frame after
     # the ramp. Round absolute offsets so fractional frame rates do not drift.
     movie_count = 0
-    step = film_fps / geom.user_fps
+    step = film_fps / fps
     for offset, frame in enumerate(sources.side_frames("B", video_b, meta["film_next"], geom.film_last_frame)):
         if offset == round(movie_count * step):
             last_output = movie_frame(frame)
@@ -134,4 +145,4 @@ def assemble(video_a, video_b, analysis: KeyAnalysis | None, edit: PersonEdit, g
     count += movie_count
     last_reference = movie_frame(frame)
     last_psnr = float("inf") if np.array_equal(last_output, last_reference) else cv2.PSNR(last_output, last_reference)
-    return meta, count, FilmMeasurements(first_mad, last_psnr, motion_stats(diffs, user_last, edit.n))
+    return meta, count, FilmMeasurements(first_mad, last_psnr, motion_stats(diffs, user_count, edit.n))

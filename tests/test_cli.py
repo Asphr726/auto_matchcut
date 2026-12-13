@@ -9,6 +9,11 @@ from matchcut_morph.person import pipeline
     (["--set", "unknown=1"], "unknown PersonEdit keys"),
     (["--set", "fixtures_align_pts=a.json"], "must be provided together"),
     (["--set", "n=wrong"], "n must be an integer"),
+    (["--set", "fps=0"], "fps"),
+    (["--set", "fps=-1"], "fps"),
+    (["--set", "fps=true"], "fps"),
+    (["--set", "fps=NaN"], "fps"),
+    (["--set", "audio=1"], "audio"),
     (["--set", "cam=[1,0]"], "cam must be an increasing pair"),
     (["--set", "glasses_fade=[1,0]"], "glasses_fade must be an increasing pair"),
     (["--set", "bg_blur_in=[1,0]"], "bg_blur_in must be an increasing pair"),
@@ -28,11 +33,21 @@ def test_help_excludes_removed_options_and_terms(capsys):
     for term in ("--pipeline", "--mute", "--sam2", "--face", "--mask-", "--mask-seq-",
                  "--frame-", "--time-", "--variants", "--background", "--duration",
                  "--pre-a", "--post-b", "--max-push-in", "--config", "--inspect",
-                 "audio", "mute", "sam2", "pipeline"):
+                 "mute", "sam2", "pipeline"):
         assert term not in help_text
     assert "--set" in help_text
     assert "--preset" in help_text
     assert all(preset in help_text for preset in ("person_global", "person_reference", "person_front"))
+
+
+def test_fps_and_audio_overrides(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "render_film", lambda *args, **kwargs: seen.append(args[3]))
+    args = ["-a", "a", "-b", "b", "-o", "out"]
+    assert main(args + ["--set", "fps=30", "--set", "audio=false"]) == 0
+    assert main(args + ["--set", "fps=null", "--set", "audio=true"]) == 0
+    assert (seen[0].fps, seen[0].audio) == (30, False)
+    assert (seen[1].fps, seen[1].audio) == (None, True)
 
 
 def test_glasses_fade_override(monkeypatch):
