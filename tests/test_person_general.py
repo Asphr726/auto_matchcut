@@ -134,6 +134,25 @@ def test_adaptive_timeline(fps, n):
     assert short.user_last == 0 and short.tau[0] == pytest.approx(0)
 
 
+@pytest.mark.parametrize("edit,fps,n", [
+    (PersonEdit.global_preset(), 30, 40),
+    (PersonEdit.front(), 30, 40),
+    (PersonEdit.global_preset(), 59.94, 80),
+    (replace(PersonEdit.global_preset(), fps=30), 59.94, 40),
+    (PersonEdit(), 30, 60),
+    (replace(PersonEdit.global_preset(), duration=1.0), 30, 30),
+    (replace(PersonEdit.global_preset(), n=50), 30, 50),
+])
+def test_transition_length_defaults(edit, fps, n):
+    assert edit.at_fps(fps).n == n
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), True, "1"])
+def test_duration_must_be_positive_seconds(value):
+    with pytest.raises(ValueError, match="duration"):
+        PersonEdit(duration=value)
+
+
 def _side(cx, cy, size, yaw, roll=0):
     box = np.array([cx, cy, cx, cy]) + np.array([-.5, -.5, .5, .5]) * size
     mask = np.zeros((60, 96), np.float32)

@@ -79,7 +79,8 @@ def test_rear_view_automatic_alignment(tmp_path):
              *(root / "insightface/models/buffalo_l" / name for name in analysis._FACE_FILES)]
     if not all(path.is_file() for path in files):
         pytest.skip("rear-view clips or local CPU models unavailable")
-    edit = replace(PersonEdit.global_preset(), res=(480, 270), head=(.22, .42),
+    # The approved cut (B alignment frame 5) was tuned on the two-second transition.
+    edit = replace(PersonEdit.global_preset(), duration=2.0, res=(480, 270), head=(.22, .42),
                    film_go=(.14, .26), user_stop=.30)
     pipeline.render_film(a, b, tmp_path, edit)
     meta = json.loads((tmp_path / "transition_meta.json").read_text())

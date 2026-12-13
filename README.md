@@ -69,7 +69,8 @@ Intervals below are fractions of transition progress, from 0 to 1. Defaults show
 | `flip_b` | `false` | Mirror B horizontally |
 | `fps` | `null` | Output frames per second; `null` uses A's rate |
 | `audio` | `true` | Include available source audio; set to `false` for silent output |
-| `n` | `round(2 × fps)` | Transition frame count, 60 at 30 fps. An explicit count overrides the two-second default |
+| `duration` | `4/3` | Transition length in seconds when `n` is not set: 40 frames at 30 fps. `person_reference` uses 2 |
+| `n` | `round(duration × fps)` | Transition frame count. An explicit count overrides `duration` |
 | `user_stop` | `0.28` | A slows to a stop over this initial interval |
 | `film_go` | `[0.30,0.70]` | B accelerates from its key frame to full speed over this interval |
 | `cam` | `[0.0,0.58]` | Push-in interval |

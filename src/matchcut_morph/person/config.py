@@ -6,10 +6,14 @@ import math
 
 Interval = tuple[float, float]
 
+# Practical presets switch in 4/3 s (40 frames at 30 fps); the reference keeps 2 s.
+FAST = 4 / 3
+
 
 @dataclass(frozen=True)
 class PersonEdit:
     n: int | None = None
+    duration: float = 2.0  # seconds, used when n is None
     fps: float | None = None
     audio: bool = True
     user_stop: float = 0.28
@@ -47,6 +51,9 @@ class PersonEdit:
         if self.fps is not None and (isinstance(self.fps, bool) or
                 not isinstance(self.fps, (int, float)) or not math.isfinite(self.fps) or self.fps <= 0):
             raise ValueError("fps must be a positive finite number or None")
+        if (isinstance(self.duration, bool) or not isinstance(self.duration, (int, float))
+                or not math.isfinite(self.duration) or self.duration <= 0):
+            raise ValueError("duration must be a positive finite number of seconds")
         if not isinstance(self.audio, bool):
             raise ValueError("audio must be true or false")
         if self.key_frames not in ("auto", "ends"):
@@ -67,9 +74,10 @@ class PersonEdit:
     def at_fps(self, fps: float) -> PersonEdit:
         """Resolve render defaults shared by film, assembly and transition callers.
 
-        The two-second default length uses the selected output rate (otherwise A's).
+        Without an explicit n, the length is ``duration`` seconds at the selected
+        output rate (otherwise A's).
         """
-        edit = replace(self, n=round(2.0 * self.output_fps(fps))) if self.n is None else self
+        edit = replace(self, n=round(self.duration * self.output_fps(fps))) if self.n is None else self
         if edit.align == "subject" and edit.bg_mode == "front":
             edit = replace(edit, bg_mode="global", bg=edit.bg or self.global_preset().bg)
         return edit
@@ -79,12 +87,12 @@ class PersonEdit:
 
     @classmethod
     def front(cls) -> PersonEdit:
-        return cls(bg_mode="front", bg=None, bg_blur=0)
+        return cls(duration=FAST, bg_mode="front", bg=None, bg_blur=0)
 
     @classmethod
     def global_preset(cls) -> PersonEdit:
         # B starts moving as the head switch begins, so it never holds still once it is on screen.
-        return cls(film_go=(0.30, 0.70), head=(0.25, 0.50), reveal=(0.28, 0.52), body_pri=0.7,
+        return cls(duration=FAST, film_go=(0.30, 0.70), head=(0.25, 0.50), reveal=(0.28, 0.52), body_pri=0.7,
                    bg=(0.30, 0.48), bg_blur=26, bg_blur_in=(0.20, 0.32), bg_blur_out=(0.46, 0.60),
                    glasses_fade=(0.22, 0.36))
 

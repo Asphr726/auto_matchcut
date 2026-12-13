@@ -1,5 +1,6 @@
 """A1: fixture-driven comparisons with the two local reference renders."""
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -23,7 +24,8 @@ def rendered(request):
         pytest.skip(f"local clips or {golden.name} reference unavailable")
     fixtures = ROOT / "reference/fixtures"
     analysis = load_fixtures(fixtures / "analysis/align_pts.json", fixtures / "seg")
-    edit = PersonEdit() if mode == "global" else PersonEdit.front()
+    # The goldens were rendered with the original two-second transition.
+    edit = PersonEdit() if mode == "global" else replace(PersonEdit.front(), duration=2.0)
     scores = []
 
     def compare(frame):

@@ -104,7 +104,7 @@ def test_fade_clips_inpaint_input_and_preserves_unmasked_pixels(keys, t):
 
 def test_fade_tracks_moving_reference_face(keys, key_a):
     geom = SourceGeometry()
-    edit = replace(PersonEdit.global_preset(), user_stop=0.8)
+    edit = replace(PersonEdit.global_preset(), duration=2.0, user_stop=0.8)
     timing = timeline(edit, geom)
     k = next(i for i, t in enumerate(timing.ts) if ramp(t, edit.glasses_fade) == 1)
     tau, t = timing.tau[k], timing.ts[k]
@@ -155,7 +155,8 @@ def test_short_dark_components_do_not_trigger_glasses():
 def test_global_preset_render(keys, key_a):
     golden = WORK / "trans_global"
     require(A, B, *(golden / f"{i:04d}.png" for i in (0, 24, 59)))
-    edit = PersonEdit.global_preset()
+    # trans_global was rendered with the original two-second transition.
+    edit = replace(PersonEdit.global_preset(), duration=2.0)
     frames = {}
     index = 0
 
