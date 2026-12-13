@@ -31,14 +31,19 @@ def _source_audio(path) -> tuple[int, float]:
         audio = next(s for s in streams if s["codec_type"] == "audio")
         if all(s.get("start_time") not in (None, "N/A") for s in (video, audio)):
             return int(audio["sample_rate"]), float(video["start_time"]) - float(audio["start_time"])
-    result = subprocess.run([media.ffmpeg_exe(), "-hide_banner", "-nostdin", "-copyts", "-i", str(path),
-                             "-map", "0:v:0", "-map", "0:a:0", "-frames:v", "1", "-frames:a", "1",
-                             "-vf", "showinfo", "-af", "ashowinfo", "-f", "null", "-"],
-                            capture_output=True, text=True)
-    match = re.search(r"Audio:.*?\b(\d+) Hz", result.stderr)
-    video = re.search(r"\[Parsed_showinfo_.*?\bn:\s*0\b.*?pts_time:([\d.eE+-]+)", result.stderr)
-    audio = re.search(r"\[Parsed_ashowinfo_.*?\bn:\s*0\b.*?pts_time:([\d.eE+-]+)", result.stderr)
-    if result.returncode or match is None or video is None or audio is None:
+    # Probe separately: showinfo's video/SEI logging can interleave with
+    # ashowinfo's first audio timestamp when both filters run in one process.
+    command = [media.ffmpeg_exe(), "-hide_banner", "-nostdin", "-copyts", "-i", str(path)]
+    video_result = subprocess.run([*command, "-map", "0:v:0", "-frames:v", "1",
+                                   "-vf", "showinfo", "-f", "null", "-"],
+                                  capture_output=True, text=True)
+    audio_result = subprocess.run([*command, "-map", "0:a:0", "-frames:a", "1",
+                                   "-af", "ashowinfo", "-f", "null", "-"],
+                                  capture_output=True, text=True)
+    match = re.search(r"Audio:.*?\b(\d+) Hz", audio_result.stderr)
+    video = re.search(r"\[Parsed_showinfo_.*?\bn:\s*0\b.*?pts_time:([\d.eE+-]+)", video_result.stderr)
+    audio = re.search(r"\[Parsed_ashowinfo_.*?\bn:\s*0\b.*?pts_time:([\d.eE+-]+)", audio_result.stderr)
+    if video_result.returncode or audio_result.returncode or match is None or video is None or audio is None:
         raise media.MediaError(f"cannot read audio sample rate/timing from {path}")
     return int(match[1]), float(video[1]) - float(audio[1])
 
