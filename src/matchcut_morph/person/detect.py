@@ -40,6 +40,38 @@ def _count_frames(path) -> int:
     return counts[-1]
 
 
+def _sample_frames(path, indices, info):
+    """Read only selected one-based frames, retaining native BGR-to-grey pixels."""
+    indices = sorted(set(indices))
+    # Select before pixel conversion/output so unneeded full-resolution frames
+    # stay inside FFmpeg. Frame numbers still come from decoding from the start.
+    selection = '+'.join(f'eq(n\\,{i - 1})' for i in indices)
+    cmd = [
+        media.ffmpeg_exe(), '-v', 'error', '-nostdin', '-i', str(path),
+        '-map', '0:v:0', '-an', '-sn', '-vf', f'select={selection}',
+        '-frames:v', str(len(indices)), '-fps_mode', 'passthrough',
+        '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-',
+    ]
+    frame_bytes = info.width * info.height * 3
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=frame_bytes * 4)
+    samples = {}
+    try:
+        for index in indices:
+            data = proc.stdout.read(frame_bytes)
+            if len(data) != frame_bytes:
+                raise media.MediaError(f'could not sample frame {index} from {path}')
+            frame = np.frombuffer(data, np.uint8).reshape(info.height, info.width, 3)
+            samples[index] = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if proc.wait() != 0:
+            raise media.MediaError(f'ffmpeg sampling failed for {path} (exit {proc.returncode})')
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    return samples
+
+
 def _bounds(good: np.ndarray) -> tuple[int, int]:
     indices = np.flatnonzero(good)
     return (int(indices[0]), int(indices[-1]) + 1) if len(indices) else (0, len(good))
@@ -57,10 +89,14 @@ def _persistent_glyph(samples, mean, mask, box):
         sx = cv2.Sobel(roi, cv2.CV_32F, 1, 0)
         sy = cv2.Sobel(roi, cv2.CV_32F, 0, 1)
         sharpness = np.hypot(sx, sy)
-        # Most strokes must stay sharp and point within 60 degrees of their
-        # original gradient in every sample, including after a scene change.
-        stable = (sharpness > 60) & (sx * gx + sy * gy > .5 * sharpness * magnitude)
-        if stable[mask].mean() < .5:
+        # Most strokes must stay sharp and aligned with their original edges.
+        # The entire glyph's contrast can reverse across a shot change.
+        projection = sx * gx + sy * gy
+        threshold = .5 * sharpness * magnitude
+        sharp = sharpness > 60
+        forward = (sharp & (projection > threshold))[mask].mean()
+        reverse = (sharp & (projection < -threshold))[mask].mean()
+        if max(forward, reverse) < .5:
             return False
     return True
 
@@ -194,7 +230,6 @@ def _aspect_crop(bounds, res):
 
 @lru_cache(maxsize=8)
 def _inspect(path, mtime, size):
-    from .sources import native_frames
     info = media.probe(path)
     count = _count_frames(path)
     # Picture/UI decisions must span shots: a locked-off scene can otherwise
@@ -203,8 +238,7 @@ def _inspect(path, mtime, size):
     glyph_scan = min(79, count)
     glyph_indices = set(np.linspace(1, glyph_scan, min(12, glyph_scan), dtype=int))
     needed = indices | glyph_indices
-    samples = {i: cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-               for i, frame in enumerate(native_frames(path, 1, count), 1) if i in needed}
+    samples = _sample_frames(path, needed, info)
     bounds = active_picture(np.stack([samples[i] for i in sorted(indices)]),
                             glyph_samples=np.stack([samples[i] for i in sorted(glyph_indices)]))
     return info, count, bounds
