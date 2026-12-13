@@ -88,3 +88,27 @@ def test_rear_view_automatic_alignment(tmp_path):
     assert meta["film_alignment_frame"] == 5
     assert meta["hair_iou"] >= .7
     assert 1.1 <= meta["s"] <= 1.35
+
+
+def test_subject_canvas_excludes_detected_ui_strips(monkeypatch):
+    from matchcut_morph.person import sources
+    from matchcut_morph.person.keyframes import SourceGeometry
+
+    # Native 160x54 frame: picture in columns 16..144, bright UI strips outside.
+    geom = SourceGeometry(
+        design_w=96, design_h=54, film_key_frame=1, film_last_frame=4,
+        film_fps_unique=12, film_fps_native=12, film_rows=(0, 54),
+        film_cols_169=(32, 128), film_cols_src=(16, 144), pulldown=False, pulldown_scan=4,
+    )
+
+    def frames(path, first, last):
+        for index in range(first, last + 1):
+            frame = np.full((54, 160, 3), 40 + index, np.uint8)
+            frame[:, :16] = frame[:, 144:] = 255
+            yield frame
+
+    monkeypatch.setattr(sources, "native_frames", frames)
+    film = sources.FilmSource("b", geom, (96, 54), need_j=1, full_width=True)
+    canvas = film[0]
+    assert film.pad_o == 16 and film.width == 96 + 32 == canvas.shape[1]
+    assert canvas.max() < 255

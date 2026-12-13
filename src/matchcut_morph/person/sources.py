@@ -124,11 +124,12 @@ class FilmSource:
                 j = len(self.uniq) - 1
                 if j <= need_j and full_width:
                     # Preserve the exact playback crop, even when the two extra
-                    # strips have asymmetric, fractional prescaled widths.
-                    self.pad_o = round(c0 * fsc)
-                    right = round((frame.shape[1] - c1) * fsc)
+                    # strips have fractional prescaled widths. The canvas stops at
+                    # the detected source columns so excluded UI never enters it.
+                    self.pad_o = round((c0 - s0) * fsc)
+                    right = round((s1 - c1) * fsc)
                     self.width = self.pad_o + ow + right
-                    strips = [(0, c0, self.pad_o), (c0, c1, ow), (c1, frame.shape[1], right)]
+                    strips = [(s0, c0, self.pad_o), (c0, c1, ow), (c1, s1, right)]
                     self.frames[j] = np.hstack([
                         cv2.resize(frame[r0:r1, lo:hi], (width, oh), interpolation=cv2.INTER_AREA)
                         for lo, hi, width in strips if width
