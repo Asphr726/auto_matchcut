@@ -1,6 +1,6 @@
 """Normal-speed source sound on the assembled video timeline."""
 from pathlib import Path
-import json
+from functools import lru_cache
 import re
 import subprocess
 from tempfile import TemporaryDirectory
@@ -17,20 +17,8 @@ def crossfade_window(meta: dict, edit: PersonEdit, fps: float) -> tuple[float, f
 
 def _source_audio(path) -> tuple[int, float]:
     """Sample rate and video origin relative to the first decoded audio sample."""
-    try:
-        data = subprocess.check_output([
-            "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,sample_rate",
-            "-of", "json", str(path)])
-    except FileNotFoundError:
-        pass  # The bundled FFmpeg also exposes decoded timestamps via showinfo.
-    except subprocess.CalledProcessError as exc:
-        raise media.MediaError(f"cannot read audio timing from {path}") from exc
-    else:
-        streams = json.loads(data)["streams"]
-        video = next(s for s in streams if s["codec_type"] == "video")
-        audio = next(s for s in streams if s["codec_type"] == "audio")
-        if all(s.get("start_time") not in (None, "N/A") for s in (video, audio)):
-            return int(audio["sample_rate"]), float(video["start_time"]) - float(audio["start_time"])
+    # Container start_time may include AAC priming that the decoder discards.
+    # Use the first decoded timestamps even when system ffprobe is available.
     # Probe separately: showinfo's video/SEI logging can interleave with
     # ashowinfo's first audio timestamp when both filters run in one process.
     command = [media.ffmpeg_exe(), "-hide_banner", "-nostdin", "-copyts", "-i", str(path)]
@@ -46,6 +34,16 @@ def _source_audio(path) -> tuple[int, float]:
     if video_result.returncode or audio_result.returncode or match is None or video is None or audio is None:
         raise media.MediaError(f"cannot read audio sample rate/timing from {path}")
     return int(match[1]), float(video[1]) - float(audio[1])
+
+
+@lru_cache(maxsize=4)
+def _aac_sample_rates(executable: str) -> frozenset[int]:
+    result = subprocess.run([executable, "-hide_banner", "-h", "encoder=aac"],
+                            capture_output=True, text=True)
+    match = re.search(r"Supported sample rates:\s*([\d ]+)", result.stdout + result.stderr)
+    if result.returncode or match is None:
+        raise media.MediaError("cannot read AAC encoder sample-rate support")
+    return frozenset(map(int, match[1].split()))
 
 
 def mux_audio(movie: Path, video_a, video_b, meta: dict, edit: PersonEdit,
@@ -69,7 +67,8 @@ def mux_audio(movie: Path, video_a, video_b, meta: dict, edit: PersonEdit,
         return report
     timing = [_source_audio(path) for _, path, _ in tracks]
     rates = [rate for rate, _ in timing]
-    rate = rates[0] if len(rates) == 2 and rates[0] == rates[1] else 48000
+    supported = _aac_sample_rates(media.ffmpeg_exe())
+    rate = rates[0] if len(rates) == 2 and rates[0] == rates[1] and rates[0] in supported else 48000
     samples = round(count / fps * rate)
     inputs = []
     filters = []
@@ -83,8 +82,10 @@ def mux_audio(movie: Path, video_a, video_b, meta: dict, edit: PersonEdit,
                  f"asetpts=PTS-STARTPTS,adelay=delays={-shift}S:all=1")
         phase = f"PI/2*clip((t-({start:.12f}))/0.5,0,1)"
         gain = f"{'cos' if side == 'A' else 'sin'}({phase})"
-        filters.append(f"[{index}:a:0]aresample={rate},aformat=channel_layouts=stereo,"
-                       f"{align},apad,atrim=end_sample={samples},"
+        # Pad while the source still has frames: trimming an entire finite
+        # track before apad can leave it without a valid sample format/timeline.
+        filters.append(f"[{index}:a:0]aresample={rate},aformat=channel_layouts=stereo,apad,"
+                       f"{align},atrim=end_sample={samples},"
                        f"aeval=exprs='val(0)*{gain}|val(1)*{gain}':c=stereo[a{index}]")
         labels.append(f"[a{index}]")
     filters.append("".join(labels) + f"amix=inputs={len(tracks)}:normalize=0:dropout_transition=0[out]")

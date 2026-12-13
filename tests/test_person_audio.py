@@ -1,6 +1,7 @@
 """Synthetic source tones exercise the actual AAC mux and its sample timeline."""
 import subprocess
 import wave
+import json
 
 import numpy as np
 import pytest
@@ -17,19 +18,20 @@ def _tone(t, frequency):
     return .12 * (1 + .25 * np.sin(2 * np.pi * .7 * t)) * np.sin(2 * np.pi * frequency * t)
 
 
-def _source(path, frequency, rate, audio_delay=0):
+def _source(path, frequency, rate, audio_delay=0, *, audio_duration=4, audio_codec="pcm_s16le"):
     command = [media.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i",
                "color=s=16x16:r=30:d=4"]
     if frequency is not None:
         wav = path.with_suffix(".wav")
-        signal = (_tone(np.arange(4 * rate) / rate, frequency) * 32767).astype("<i2")
+        signal = (_tone(np.arange(round(audio_duration * rate)) / rate, frequency) * 32767).astype("<i2")
         with wave.open(str(wav), "wb") as file:
             file.setnchannels(1)
             file.setsampwidth(2)
             file.setframerate(rate)
             file.writeframes(signal.tobytes())
-        command += ["-itsoffset", str(audio_delay), "-i", str(wav), "-c:a", "pcm_s16le"]
-    subprocess.run([*command, "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)
+        command += ["-itsoffset", str(audio_delay), "-i", str(wav), "-c:a", audio_codec]
+    subprocess.run([*command, "-c:v", "libx264", "-preset", "ultrafast",
+                    "-avoid_negative_ts", "disabled", str(path)], check=True)
 
 
 def _decode(path, rate):
@@ -96,6 +98,63 @@ def test_source_timing_without_system_ffprobe(tmp_path, monkeypatch):
     monkeypatch.setattr(audio.subprocess, "check_output", unavailable)
     rate, origin = audio._source_audio(source)
     assert rate == 44100 and origin == pytest.approx(-.3, abs=1 / rate)
+
+
+def _blank_movie(path, seconds=2):
+    with encoder(path, (16, 16), 30) as write:
+        for _ in range(seconds * 30):
+            write(np.zeros((16, 16, 3), np.uint8))
+
+
+@pytest.mark.parametrize("side", ["A", "B", "both"])
+def test_exhausted_initial_trim_contributes_silence(tmp_path, side):
+    a, b, movie = (tmp_path / name for name in ("a.mkv", "b.mkv", "morph.mp4"))
+    _source(a, 431 if side in ("A", "both") else None, 48000, audio_duration=.1)
+    _source(b, 773 if side in ("B", "both") else None, 48000, audio_duration=.1)
+    _blank_movie(movie)
+    report = mux_audio(movie, a, b, dict(transition_start=0, a_audio_offset=.5, b_audio_offset=.5),
+                       PersonEdit(n=60), 60, 30)
+    actual = _decode(movie, 48000)[:96000]
+    assert report["written"] and len(actual) == 96000
+    assert np.isfinite(actual).all() and np.max(np.abs(actual)) < 1e-5
+
+
+def test_aac_matroska_origin_uses_decoded_samples(tmp_path):
+    a, b, movie = (tmp_path / name for name in ("a.mkv", "b.mkv", "morph.mp4"))
+    _source(a, 431, 48000, audio_codec="aac")
+    _source(b, None, 48000)
+    streams = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(a)]))["streams"]
+    video_start = float(next(s for s in streams if s["codec_type"] == "video")["start_time"])
+    audio_start = float(next(s for s in streams if s["codec_type"] == "audio")["start_time"])
+    assert video_start - audio_start > .02  # AAC encoder priming in container metadata.
+    rate, origin = audio._source_audio(a)
+    assert rate == 48000 and origin == pytest.approx(0, abs=1 / rate)
+    _blank_movie(movie)
+    report = mux_audio(movie, a, b, dict(transition_start=3, a_audio_offset=0, b_audio_offset=0),
+                       PersonEdit(n=60), 60, 30)
+    assert report["sources"][0]["video_origin_in_audio"] == pytest.approx(0, abs=1 / rate)
+    # Compare decoded samples directly, independently of stream start_time.
+    source = _decode(a, rate)[:rate, 0]
+    actual = _decode(movie, rate)[:rate, 0]
+    assert np.sqrt(np.mean((actual - source) ** 2)) < .002
+
+
+def test_192khz_inputs_resample_to_supported_aac_rate(tmp_path):
+    a, b, movie = (tmp_path / name for name in ("a.mkv", "b.mkv", "morph.mp4"))
+    _source(a, 431, 192000)
+    _source(b, 773, 192000)
+    _blank_movie(movie)
+    report = mux_audio(movie, a, b, dict(transition_start=0, a_audio_offset=0, b_audio_offset=0),
+                       PersonEdit(n=60), 60, 30)
+    assert report["written"] and report["sample_rate"] == 48000
+    assert all(s["sample_rate"] == 192000 for s in report["sources"])
+    track = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_streams", "-of", "json",
+        str(movie)]))["streams"][0]
+    assert track["codec_name"] == "aac" and track["sample_rate"] == "48000" and track["channels"] == 2
+    actual = _decode(movie, 48000)[:96000]
+    assert len(actual) == 96000 and np.isfinite(actual).all() and np.std(actual) > .01
 
 
 @pytest.mark.parametrize("enabled", [False, True])

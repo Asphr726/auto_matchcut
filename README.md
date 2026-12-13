@@ -35,7 +35,7 @@ matchcut-morph -a video/video.mp4 -b video/movie.MOV -o outputs/person_front \
   --preset person_front --set n=72
 ```
 
-Use `--set fps=30` to write the complete film at 30 fps, or `--set audio=false` for a silent film. The source sections are sampled at the output rate. Audio plays at normal speed, aligned to A before the transition and B after it, with a 0.5-second equal-power crossfade centred on the head switch. Missing audio is silent. The audio sample rate is preserved when both sources agree, otherwise 48 kHz is used.
+Use `--set fps=30` to write the complete film at 30 fps, or `--set audio=false` for a silent film. The source sections are sampled at the output rate. Audio plays at normal speed, aligned to A before the transition and B after it, with a 0.5-second equal-power crossfade centred on the head switch. Missing or exhausted audio is silent. The audio sample rate is preserved when both sources agree and the AAC encoder supports that rate, otherwise 48 kHz is used. Audio origins use decoded timestamps to account for encoder priming. The report estimates the maximum audio/video drift caused by snapping a source frame rate to its nominal rate.
 
 ### Choosing the cut
 

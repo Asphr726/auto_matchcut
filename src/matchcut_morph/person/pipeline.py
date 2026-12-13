@@ -1,6 +1,7 @@
 """Run the person cut and save its key-frame analysis and edit diagnostics."""
 from dataclasses import asdict
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -44,6 +45,32 @@ def _stream_facts(path, count, fps, audio):
         audio["duration"] = float(track["duration"])
         sound = f"AAC stereo audio, {track['sample_rate']} Hz, {track['duration']} s"
     return f"{count} frames, {videos[0]['duration']} s at {fps:g} fps, {sound} (ffprobe)"
+
+
+def _rate_drift_lines(meta, geom):
+    """Estimate only drift introduced by snapped source frame rates.
+
+    A starts on its first native frame; the key frame is its final used frame.
+    B's continuation uses the measured native rate. In the transition, its
+    unique cadence can use a snapped rate when pulldown has been detected.
+    """
+    lines = []
+    if not math.isclose(geom.user_fps, geom.user_fps_native, rel_tol=1e-12):
+        span = geom.user_key_frame - 1
+        duration = span / geom.user_fps
+        drift = span * abs(1 / geom.user_fps - 1 / geom.user_fps_native)
+        lines.append(f"- A maximum rate-snap audio/video drift = {drift:.6f} s over "
+                     f"{duration:.6f} s (frames 1–{geom.user_key_frame}, "
+                     f"measured {geom.user_fps_native:g} fps, effective {geom.user_fps:g} fps)")
+    measured_unique = geom.film_fps_native * (0.4 if geom.pulldown else 1.0)
+    if not math.isclose(geom.film_fps_unique, measured_unique, rel_tol=1e-12):
+        duration = meta["Tf"][-1]
+        drift = duration * abs(geom.film_fps_unique / measured_unique - 1)
+        lines.append(f"- B maximum transition rate-snap audio/video drift = {drift:.6f} s over "
+                     f"{duration:.6f} s of B source time (measured unique {measured_unique:g} fps, "
+                     f"effective unique {geom.film_fps_unique:g} fps); continuation uses the "
+                     "measured native rate and has no rate-snap drift")
+    return lines
 
 
 def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geom):
@@ -91,7 +118,9 @@ def _report(meta, edit, keys, source, facts, measurements: FilmMeasurements, geo
               f"- Sources = {audio['sources']}", f"- Sample rate = {audio['sample_rate']} Hz",
               f"- Equal-power crossfade window (output seconds) = {audio['crossfade_window']}",
               f"- Source times = output time + offset: A {audio['a_offset']:.9f} s, "
-              f"B {audio['b_offset']:.9f} s", "", "## Transition", ""]
+              f"B {audio['b_offset']:.9f} s"]
+    lines.extend(_rate_drift_lines(meta, geom))
+    lines += ["", "## Transition", ""]
     lines.append(f"- Duration = {edit.n / edit.output_fps(geom.user_fps):.6f} s ({edit.n} frames)")
     lines.append(f"- Background defocus profile = {meta['bg_defocus_profile']}")
     for name in ("s", "c", "Rint", "user_last", "user_first_in_transition", "film_next"):
