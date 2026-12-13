@@ -1,0 +1,29 @@
+"""Regression coverage for text in edge-connected interface panels."""
+import cv2
+import numpy as np
+
+from matchcut_morph.person.detect import active_picture
+
+
+def test_bottom_panel_text_does_not_crop_picture_columns():
+    rng = np.random.default_rng(44)
+    samples = rng.integers(30, 220, size=(12, 360, 640), dtype=np.uint8)
+    samples[:, 300:, :] = 24
+    for frame in samples:
+        cv2.putText(frame, "MENU 123", (3, 322), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, 230, 1, cv2.LINE_8)
+
+    assert active_picture(samples) == (0, 300, 0, 640)
+
+
+def test_glyph_must_persist_across_clip():
+    rng = np.random.default_rng(15)
+    early = rng.integers(30, 220, size=(12, 360, 640), dtype=np.uint8)
+    for frame in early:
+        cv2.putText(frame, "MENU 123", (3, 140), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, 230, 1, cv2.LINE_8)
+    transient = early.copy()
+    transient[9:] = rng.integers(30, 220, size=(3, 360, 640), dtype=np.uint8)
+
+    assert active_picture(transient, glyph_samples=early) == (0, 360, 0, 640)
+    assert active_picture(early, glyph_samples=early) == (0, 360, 86, 640)

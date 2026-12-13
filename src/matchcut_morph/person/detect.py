@@ -45,7 +45,27 @@ def _bounds(good: np.ndarray) -> tuple[int, int]:
     return (int(indices[0]), int(indices[-1]) + 1) if len(indices) else (0, len(good))
 
 
-def _text_strips(mean, std, bounds):
+def _persistent_glyph(samples, mean, mask, box):
+    """Confirm glyph edges across shots despite translucent fill changing value."""
+    x, y, w, h = box
+    roi = mean[y:y+h, x:x+w]
+    gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0)
+    gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1)
+    magnitude = np.hypot(gx, gy)
+    for sample in samples:
+        roi = np.asarray(sample[y:y+h, x:x+w], np.float32)
+        sx = cv2.Sobel(roi, cv2.CV_32F, 1, 0)
+        sy = cv2.Sobel(roi, cv2.CV_32F, 0, 1)
+        sharpness = np.hypot(sx, sy)
+        # Most strokes must stay sharp and point within 60 degrees of their
+        # original gradient in every sample, including after a scene change.
+        stable = (sharpness > 60) & (sx * gx + sy * gy > .5 * sharpness * magnitude)
+        if stable[mask].mean() < .5:
+            return False
+    return True
+
+
+def _text_strips(mean, std, bounds, glyph_stats=None, samples=None):
     """Exclude edge UI strips, not subtitles or isolated still scene details.
 
     Group several stationary, sharp, low-saturation-like luminance strokes into
@@ -56,30 +76,20 @@ def _text_strips(mean, std, bounds):
     """
     y0, y1, x0, x1 = bounds
     h, w = mean.shape
-    gx = cv2.Sobel(mean, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(mean, cv2.CV_32F, 0, 1, ksize=3)
+    # Translucent glyphs blend with changing picture underneath them. Retain
+    # their short-window candidates, but confirm their edges clip-wide below.
+    glyph_mean, glyph_std = (mean, std) if glyph_stats is None else glyph_stats
+    gx = cv2.Sobel(glyph_mean, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(glyph_mean, cv2.CV_32F, 0, 1, ksize=3)
     sharp = np.hypot(gx, gy) > 60
-    moving = cv2.blur(std, (51, 51)) > 4
-    strokes = ((std < 3) & sharp & (mean > 50) & moving).astype(np.uint8)
+    moving = cv2.blur(glyph_std, (51, 51)) > 4
+    strokes = ((glyph_std < 3) & sharp & (glyph_mean > 50) & moving).astype(np.uint8)
     kx, ky = max(5, round(w * .0125) | 1), max(3, round(h * .008) | 1)
     groups = cv2.dilate(strokes, np.ones((ky, kx), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(groups)
     _, stroke_labels, stroke_stats, _ = cv2.connectedComponentsWithStats(strokes)
     raw_counts = np.bincount(labels.ravel(), weights=strokes.ravel(), minlength=n)
     pad = max(1, round(h / 645))
-    for label in range(1, n):
-        x, y, bw, bh, _ = stats[label]
-        if raw_counts[label] < max(12, w * h * .00002) or bw < 2 * bh or bh < 5:
-            continue
-        components = np.unique(stroke_labels[(labels == label) & (strokes > 0)])
-        if (stroke_stats[components, cv2.CC_STAT_HEIGHT] >= 3).sum() < 2:
-            continue  # Parallel one-pixel picture edges are not glyphs.
-        # Only lines entirely in the outer 15% can define interface strips.
-        if x >= x0 + .85 * (x1 - x0) and y >= y0 and y + bh <= y1:
-            x1 = min(x1, int(x - pad))
-        elif x + bw <= x0 + .15 * (x1 - x0) and y >= y0 and y + bh <= y1:
-            x0 = max(x0, int(x + bw + pad))
-
     # Solid UI panels have static backgrounds as well as glyphs. Restrict this
     # to edge-connected bands so a still subject or subtitle cannot remove rows.
     if (std[y0:y1, x0:x1] > 2).mean() > .1:
@@ -116,11 +126,33 @@ def _text_strips(mean, std, bounds):
                 x0, x1 = x0 + cuts[0], x0 + cuts[1]
             else:
                 y0, y1 = y0 + cuts[0], y0 + cuts[1]
+
+    # Remove panels before testing glyph bounds: text in an excluded bottom
+    # bar must not also remove real picture columns on its left or right.
+    for label in range(1, n):
+        x, y, bw, bh, _ = stats[label]
+        if raw_counts[label] < max(12, w * h * .00002) or bw < 2 * bh or bh < 5:
+            continue
+        components = np.unique(stroke_labels[(labels == label) & (strokes > 0)])
+        if (stroke_stats[components, cv2.CC_STAT_HEIGHT] >= 3).sum() < 2:
+            continue  # Parallel one-pixel picture edges are not glyphs.
+        # Only lines entirely in the outer 15% can define interface strips.
+        right = x >= x0 + .85 * (x1 - x0)
+        left = x + bw <= x0 + .15 * (x1 - x0)
+        if not (left or right) or y < y0 or y + bh > y1:
+            continue
+        mask = ((labels[y:y+bh, x:x+bw] == label) & (strokes[y:y+bh, x:x+bw] > 0))
+        if samples is not None and not _persistent_glyph(samples, glyph_mean, mask, (x, y, bw, bh)):
+            continue
+        if right:
+            x1 = min(x1, int(x - pad))
+        elif left:
+            x0 = max(x0, int(x + bw + pad))
     return y0, y1, x0, x1
 
 
-def active_picture(samples: np.ndarray) -> tuple[int, int, int, int]:
-    """Half-open (top, bottom, left, right) from native grey frame samples."""
+def active_picture(samples: np.ndarray, *, glyph_samples=None) -> tuple[int, int, int, int]:
+    """Half-open bounds from clip-wide samples, with optional local glyph samples."""
     a = np.asarray(samples, np.float32)
     mean, std = a.mean(0), a.std(0)
     # Mean AND spatial variance distinguish black bars from dark detailed shots.
@@ -130,7 +162,11 @@ def active_picture(samples: np.ndarray) -> tuple[int, int, int, int]:
     cols = ~((roi.mean(0) < 8) & (roi.var(0) < 16))
     x0, x1 = _bounds(cols)
     if len(a) >= 6:
-        y0, y1, x0, x1 = _text_strips(mean, std, (y0, y1, x0, x1))
+        glyph_stats = None
+        if glyph_samples is not None:
+            glyphs = np.asarray(glyph_samples, np.float32)
+            glyph_stats = glyphs.mean(0), glyphs.std(0)
+        y0, y1, x0, x1 = _text_strips(mean, std, (y0, y1, x0, x1), glyph_stats, samples)
     return y0, y1, x0, x1
 
 
@@ -161,11 +197,16 @@ def _inspect(path, mtime, size):
     from .sources import native_frames
     info = media.probe(path)
     count = _count_frames(path)
-    scan = min(79, count)
-    indices = set(np.linspace(1, scan, min(12, scan), dtype=int))
-    samples = [cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-               for i, frame in enumerate(native_frames(path, 1, scan), 1) if i in indices]
-    bounds = active_picture(np.stack(samples))
+    # Picture/UI decisions must span shots: a locked-off scene can otherwise
+    # look like a solid interface panel. The separate cadence scan stays local.
+    indices = set(np.linspace(1, count, min(12, count), dtype=int))
+    glyph_scan = min(79, count)
+    glyph_indices = set(np.linspace(1, glyph_scan, min(12, glyph_scan), dtype=int))
+    needed = indices | glyph_indices
+    samples = {i: cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+               for i, frame in enumerate(native_frames(path, 1, count), 1) if i in needed}
+    bounds = active_picture(np.stack([samples[i] for i in sorted(indices)]),
+                            glyph_samples=np.stack([samples[i] for i in sorted(glyph_indices)]))
     return info, count, bounds
 
 
