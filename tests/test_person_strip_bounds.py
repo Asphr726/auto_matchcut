@@ -1,8 +1,19 @@
 """Regression coverage for text in edge-connected interface panels."""
 import cv2
 import numpy as np
+import pytest
 
 from matchcut_morph.person.detect import active_picture
+
+
+@pytest.mark.parametrize("luminance", [128, 160, 180, 200, 230])
+def test_opaque_glyph_over_moving_texture(luminance):
+    samples = np.random.default_rng(0).integers(30, 220, (12, 360, 640), dtype=np.uint8)
+    for frame in samples:
+        cv2.putText(frame, "MENU 123", (3, 140), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, luminance, 1, cv2.LINE_8)
+
+    assert active_picture(samples) == (0, 360, 86, 640)
 
 
 def test_bottom_panel_text_does_not_crop_picture_columns():
